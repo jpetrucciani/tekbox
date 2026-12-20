@@ -20,15 +20,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: jpetrucciani/actions/nix/setup@7235e5692c8aa8906e6c1827313a0a72d3b190e3
+      - uses: jpetrucciani/actions/jix/setup@aaf469cd65397ed39d7df4bf7591a7bc151e9aeb
         with:
           use-g7c-cache: 'true'
+          cache: 'true'
 
       - name: Format, check, lint & test in pinned Nix env
         shell: bash
         run: |
           set -euo pipefail
-          nix-shell default.nix --pure --run 'bash -euo pipefail' <<'EOF'
+          nix-shell default.nix -A shell --pure --run 'bash -euo pipefail' <<'EOF'
           for f in src/*.tek tests/*.tek; do
             tektite fmt --check "$f"
           done
@@ -41,7 +42,7 @@ jobs:
               for d in bad:
                   print("%s[%s] line %s: %s" % (d.get("severity"), d.get("code"), d.get("line"), d.get("message")), file=sys.stderr)
               sys.exit(1)
-          print(f"tektite lint ok: 0 warnings/errors ({len(diags)} SysRaw audit notes)")
+          print("tektite lint ok: 0 warnings/errors (%d SysRaw audit notes)" % len(diags))
           '
           jfmt --ci
           tektite test .
@@ -63,7 +64,7 @@ jobs:
               exit 1
             fi
           fi
-          nix-shell default.nix --pure --run "python3 tests/smoke_binary.py '$out/bin/tekbox'"
+          nix-shell default.nix -A shell --pure --run "python3 tests/smoke_binary.py '$out/bin/tekbox'"
 
   tla:
     name: TLA+ Formal Verification (everystate via Nix env)
@@ -71,13 +72,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: jpetrucciani/actions/nix/setup@7235e5692c8aa8906e6c1827313a0a72d3b190e3
+      - uses: jpetrucciani/actions/jix/setup@aaf469cd65397ed39d7df4bf7591a7bc151e9aeb
         with:
           use-g7c-cache: 'true'
+          cache: 'true'
 
       - name: Run TLA+ specs and mutation-kill checks
         shell: bash
-        run: nix-shell default.nix --pure --run './scripts/verify-tla.sh'
+        run: nix-shell default.nix -A shell --pure --run './scripts/verify-tla.sh'
 
   release-readiness:
     name: Check tektite.toml / CHANGELOG.md sync

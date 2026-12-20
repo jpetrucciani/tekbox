@@ -94,9 +94,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: jpetrucciani/actions/nix/setup@7235e5692c8aa8906e6c1827313a0a72d3b190e3
+      - uses: jpetrucciani/actions/jix/setup@aaf469cd65397ed39d7df4bf7591a7bc151e9aeb
         with:
           use-g7c-cache: 'true'
+          cache: 'true'
 
       - name: Build, verify, and package release archive
         shell: bash
@@ -126,7 +127,7 @@ jobs:
           fi
 
           "${STAGE}/bin/tekbox" --version
-          nix-shell default.nix --pure --run "python3 tests/smoke_binary.py '${STAGE}/bin/tekbox'"
+          nix-shell default.nix -A shell --pure --run "python3 tests/smoke_binary.py '${STAGE}/bin/tekbox'"
 
           mkdir -p \
             "${STAGE}/share/bash-completion/completions" \
