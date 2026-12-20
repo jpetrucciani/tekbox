@@ -29,6 +29,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export NIX_BUILD_SHELL="$(nix-build --no-out-link default.nix -A bash)/bin/bash"
           nix-shell default.nix -A shell --pure --run 'bash -euo pipefail' <<'EOF'
           for f in src/*.tek tests/*.tek; do
             tektite fmt --check "$f"
@@ -64,7 +65,7 @@ jobs:
               exit 1
             fi
           fi
-          nix-shell default.nix -A shell --pure --run "python3 tests/smoke_binary.py '$out/bin/tekbox'"
+          "$(nix-build --no-out-link default.nix -A python)/bin/python3" tests/smoke_binary.py "$out/bin/tekbox"
 
   tla:
     name: TLA+ Formal Verification (everystate via Nix env)
@@ -79,7 +80,10 @@ jobs:
 
       - name: Run TLA+ specs and mutation-kill checks
         shell: bash
-        run: nix-shell default.nix -A shell --pure --run './scripts/verify-tla.sh'
+        run: |
+          set -euo pipefail
+          export NIX_BUILD_SHELL="$(nix-build --no-out-link default.nix -A bash)/bin/bash"
+          nix-shell default.nix -A shell --pure --run './scripts/verify-tla.sh'
 
   release-readiness:
     name: Check tektite.toml / CHANGELOG.md sync

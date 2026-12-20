@@ -127,7 +127,7 @@ jobs:
           fi
 
           "${STAGE}/bin/tekbox" --version
-          nix-shell default.nix -A shell --pure --run "python3 tests/smoke_binary.py '${STAGE}/bin/tekbox'"
+          "$(nix-build --no-out-link default.nix -A python)/bin/python3" tests/smoke_binary.py "${STAGE}/bin/tekbox"
 
           mkdir -p \
             "${STAGE}/share/bash-completion/completions" \

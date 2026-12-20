@@ -68,6 +68,8 @@ let
     inherit name paths;
     buildInputs = paths;
   };
+  bash = pkgs.bashInteractive;
+  python = pkgs.python3;
   shell = pkgs.mkShell {
     inherit name;
     packages = paths;
@@ -77,4 +79,4 @@ in
 (env.overrideAttrs (old: {
   inherit name;
   env = (old.env or { }) // envVars;
-})) // { inherit pkg scripts shell; }
+})) // { inherit bash pkg python scripts shell; }
