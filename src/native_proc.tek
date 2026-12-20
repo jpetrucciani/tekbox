@@ -1,0 +1,1185 @@
+//! Pure native Tektite implementations of Group 1 `/proc`, magic-byte, signal, and temp applets:
+//! `file`, `ts`, `kill`, `ps`, `pgrep`, `pkill`, `ss`, `netstat`, `lsof`, `top` (batch), `mktemp`.
+pub fn is_all_digits(s: Str) -> i64 {
+    let n = s.len()
+    if n == 0 {
+        return 0
+    }
+    var i = 0
+    while i < n {
+        let c = s.byte_at(i)
+        if c < 48 || c > 57 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+pub fn proc_hex_nibble(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    return -1
+}
+
+fn parse_hex_str(s: Str) -> i64 {
+    var v = 0
+    var i = 0
+    while i < s.len() {
+        let d = proc_hex_nibble(s.byte_at(i))
+        if d < 0 {
+            break
+        }
+        v = v << 4 | d
+        i = i + 1
+    }
+    return v
+}
+
+fn decode_ipv4_hex_le(h: Str) -> Str {
+    if h.len() != 8 {
+        return h
+    }
+    let v = parse_hex_str(h)
+    let a = v & 255
+    let b = ushr(v, 8) & 255
+    let c = ushr(v, 16) & 255
+    let d = ushr(v, 24) & 255
+    return f"{a}.{b}.{c}.{d}"
+}
+
+fn decode_ipv6_hex(h: Str) -> Str {
+    if h.len() != 32 {
+        return h
+    }
+    if h.eq("00000000000000000000000000000000") == 1 {
+        return "::"
+    }
+    if h.eq("00000000000000000000000001000000") == 1 {
+        return "::1"
+    }
+    if h.starts_with("0000000000000000FFFF0000") == 1 || h.starts_with("0000000000000000ffff0000") == 1 {
+        return f"::ffff:{decode_ipv4_hex_le(h.slice(24, 32))}"
+    }
+    let out = buf_new(48)
+    var w = 0
+    while w < 4 {
+        let word = parse_hex_str(h.slice(w * 8, w * 8 + 8))
+        let b0 = word & 255
+        let b1 = ushr(word, 8) & 255
+        let b2 = ushr(word, 16) & 255
+        let b3 = ushr(word, 24) & 255
+        if w > 0 {
+            let _ = buf_push(out, 58)
+        }
+        let _ = buf_push_hex_u8(out, b0)
+        let _ = buf_push_hex_u8(out, b1)
+        let _ = buf_push(out, 58)
+        let _ = buf_push_hex_u8(out, b2)
+        let _ = buf_push_hex_u8(out, b3)
+        w = w + 1
+    }
+    let s = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    return s
+}
+
+fn tcp_state_name(code: i64) -> Str {
+    if code == 1 {
+        return "ESTAB"
+    }
+    if code == 2 {
+        return "SYN-SENT"
+    }
+    if code == 3 {
+        return "SYN-RECV"
+    }
+    if code == 4 {
+        return "FIN-WAIT-1"
+    }
+    if code == 5 {
+        return "FIN-WAIT-2"
+    }
+    if code == 6 {
+        return "TIME-WAIT"
+    }
+    if code == 7 {
+        return "UNCONN"
+    }
+    if code == 8 {
+        return "CLOSE-WAIT"
+    }
+    if code == 9 {
+        return "LAST-ACK"
+    }
+    if code == 10 {
+        return "LISTEN"
+    }
+    if code == 11 {
+        return "CLOSING"
+    }
+    return "UNKNOWN"
+}
+
+pub fn split_ws_fields(line: Str) -> StrVec {
+    let v = svec_new()
+    let b = buf_from_str(line)
+    let n = buf_len(b)
+    var i = 0
+    while i < n {
+        while i < n && (buf_get(b, i) == 32 || buf_get(b, i) == 9) {
+            i = i + 1
+        }
+        let st = i
+        while i < n && buf_get(b, i) != 32 && buf_get(b, i) != 9 {
+            i = i + 1
+        }
+        if i > st {
+            let _ = v.push(buf_to_str(b, st, i - st))
+        }
+    }
+    let _ = buf_free(b)
+    return v
+}
+
+fn proc_read_cmdline(pid_str: Str) -> Str {
+    let b = buf_read_file(f"/proc/{pid_str}/cmdline")
+    if b == 0 {
+        return ""
+    }
+    let n = buf_len(b)
+    if n == 0 {
+        let _ = buf_free(b)
+        return ""
+    }
+    var end = n
+    while end > 0 && buf_get(b, end - 1) == 0 {
+        end = end - 1
+    }
+    let out = buf_new(end + 1)
+    var i = 0
+    while i < end {
+        let c = buf_get(b, i)
+        if c == 0 {
+            let _ = buf_push(out, 32)
+        } else {
+            let _ = buf_push(out, c)
+        }
+        i = i + 1
+    }
+    let res = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    let _ = buf_free(b)
+    return res
+}
+
+fn detect_file_type(path: Str, mime: i64) -> Str {
+    if fs_exists_str(path) == 0 {
+        return "cannot open (No such file or directory)"
+    }
+    if fs_stat_is_symlink(path) == 1 {
+        let tgt = fs_readlink(path)
+        if mime == 1 {
+            return "inode/symlink"
+        }
+        return f"symbolic link to {tgt}"
+    }
+    if fs_stat_is_dir(path) == 1 {
+        if mime == 1 {
+            return "inode/directory"
+        }
+        return "directory"
+    }
+    let sz = fs_stat_size(path)
+    if sz == 0 {
+        if mime == 1 {
+            return "inode/x-empty"
+        }
+        return "empty"
+    }
+    let b = buf_read_file(path)
+    if b == 0 {
+        return "cannot read"
+    }
+    let n = buf_len(b)
+    var res = ""
+    if n >= 20 && buf_get(b, 0) == 127 && buf_get(b, 1) == 69 && buf_get(b, 2) == 76 && buf_get(b, 3) == 70 {
+        if mime == 1 {
+            res = "application/x-executable"
+        } else {
+            let cls = buf_get(b, 4)
+            let endian = buf_get(b, 5)
+            let etype = buf_get(b, 16) + (buf_get(b, 17) << 8)
+            var bits = "64-bit"
+            if cls == 1 {
+                bits = "32-bit"
+            }
+            var end_s = "LSB"
+            if endian == 2 {
+                end_s = "MSB"
+            }
+            var kind = "executable"
+            if etype == 1 {
+                kind = "relocatable"
+            } else if etype == 3 {
+                kind = "pie executable / shared object"
+            }
+            res = f"ELF {bits} {end_s} {kind}"
+        }
+    } else if n >= 2 && buf_get(b, 0) == 31 && buf_get(b, 1) == 139 {
+        res = "gzip compressed data"
+        if mime == 1 {
+            res = "application/gzip"
+        }
+    } else if n >= 4 && buf_get(b, 0) == 40 && buf_get(b, 1) == 181 && buf_get(b, 2) == 47 && buf_get(b, 3) == 253 {
+        res = "Zstandard compressed data"
+        if mime == 1 {
+            res = "application/zstd"
+        }
+    } else if n >= 6 && buf_get(b, 0) == 253 && buf_get(b, 1) == 55 && buf_get(b, 2) == 122 && buf_get(b, 3) == 88 && buf_get(b, 4) == 90 && buf_get(b, 5) == 0 {
+        res = "XZ compressed data"
+        if mime == 1 {
+            res = "application/x-xz"
+        }
+    } else if n >= 3 && buf_get(b, 0) == 66 && buf_get(b, 1) == 90 && buf_get(b, 2) == 104 {
+        res = "bzip2 compressed data"
+        if mime == 1 {
+            res = "application/x-bzip2"
+        }
+    } else if n >= 4 && buf_get(b, 0) == 80 && buf_get(b, 1) == 75 && (buf_get(b, 2) == 3 || buf_get(b, 2) == 5) {
+        res = "Zip archive data"
+        if mime == 1 {
+            res = "application/zip"
+        }
+    } else if n >= 8 && buf_get(b, 0) == 137 && buf_get(b, 1) == 80 && buf_get(b, 2) == 78 && buf_get(b, 3) == 71 {
+        res = "PNG image data"
+        if mime == 1 {
+            res = "image/png"
+        }
+    } else if n >= 3 && buf_get(b, 0) == 255 && buf_get(b, 1) == 216 && buf_get(b, 2) == 255 {
+        res = "JPEG image data"
+        if mime == 1 {
+            res = "image/jpeg"
+        }
+    } else if n >= 6 && buf_get(b, 0) == 71 && buf_get(b, 1) == 73 && buf_get(b, 2) == 70 && buf_get(b, 3) == 56 {
+        res = "GIF image data"
+        if mime == 1 {
+            res = "image/gif"
+        }
+    } else if n >= 4 && buf_get(b, 0) == 37 && buf_get(b, 1) == 80 && buf_get(b, 2) == 68 && buf_get(b, 3) == 70 {
+        res = "PDF document"
+        if mime == 1 {
+            res = "application/pdf"
+        }
+    } else if n >= 16 && buf_to_str(b, 0, 15).eq("SQLite format 3") == 1 {
+        res = "SQLite 3.x database"
+        if mime == 1 {
+            res = "application/vnd.sqlite3"
+        }
+    } else if n >= 4 && buf_get(b, 0) == 0 && buf_get(b, 1) == 97 && buf_get(b, 2) == 115 && buf_get(b, 3) == 109 {
+        res = "WebAssembly (wasm) binary module"
+        if mime == 1 {
+            res = "application/wasm"
+        }
+    } else if n >= 263 && buf_to_str(b, 257, 5).eq("ustar") == 1 {
+        res = "POSIX tar archive"
+        if mime == 1 {
+            res = "application/x-tar"
+        }
+    } else if n >= 2 && buf_get(b, 0) == 35 && buf_get(b, 1) == 33 {
+        let nl = buf_find_byte(b, 10, 0)
+        var e = n
+        if nl >= 0 && nl < 80 {
+            e = nl
+        }
+        let shb = buf_to_str(b, 2, e - 2).trim()
+        res = f"{shb} script, ASCII text executable"
+        if mime == 1 {
+            res = "text/x-shellscript"
+        }
+    } else {
+        var check_n = n
+        if check_n > 8192 {
+            check_n = 8192
+        }
+        var has_nul = 0
+        var has_non_ascii = 0
+        var utf8_ok = 1
+        var i = 0
+        while i < check_n {
+            let c = buf_get(b, i)
+            if c == 0 {
+                has_nul = 1
+                break
+            }
+            if c < 128 {
+                i = i + 1
+            } else {
+                has_non_ascii = 1
+                if c >= 194 && c <= 223 && i + 1 < check_n && buf_get(b, i + 1) & 192 == 128 {
+                    i = i + 2
+                } else if c >= 224 && c <= 239 && i + 2 < check_n && buf_get(b, i + 1) & 192 == 128 && buf_get(b, i + 2) & 192 == 128 {
+                    i = i + 3
+                } else if c >= 240 && c <= 244 && i + 3 < check_n && buf_get(b, i + 1) & 192 == 128 && buf_get(b, i + 2) & 192 == 128 && buf_get(b, i + 3) & 192 == 128 {
+                    i = i + 4
+                } else {
+                    utf8_ok = 0
+                    break
+                }
+            }
+        }
+        if has_nul == 1 || utf8_ok == 0 {
+            res = "data"
+            if mime == 1 {
+                res = "application/octet-stream"
+            }
+        } else if has_non_ascii == 1 {
+            res = "UTF-8 Unicode text"
+            if mime == 1 {
+                res = "text/plain"
+            }
+        } else {
+            res = "ASCII text"
+            if mime == 1 {
+                res = "text/plain"
+            }
+        }
+    }
+    let _ = buf_free(b)
+    return res
+}
+
+pub fn tek_file(args: StrVec) -> i64 {
+    var brief = 0
+    var mime = 0
+    let files = svec_new()
+    for a in args {
+        if a.eq("-b") == 1 || a.eq("--brief") == 1 {
+            brief = 1
+        } else if a.eq("-i") == 1 || a.eq("--mime-type") == 1 || a.eq("--mime") == 1 {
+            mime = 1
+        } else if a.starts_with("-") == 0 {
+            let _ = files.push(a)
+        }
+    }
+    var rc = 0
+    for f in files {
+        let desc = detect_file_type(f, mime)
+        if brief == 1 {
+            let _ = stdout_write(f"{desc}\n")
+        } else {
+            let _ = stdout_write(f"{f}: {desc}\n")
+        }
+    }
+    let _ = stdout_flush()
+    return rc
+}
+
+fn fmt_hms_ms(ms: i64) -> Str {
+    let sec = ms / 1000
+    let rem = ms % 1000
+    let hh = sec / 3600
+    let mm = sec % 3600 / 60
+    let ss = sec % 60
+    var h_s = f"{hh}"
+    if hh < 10 {
+        h_s = f"0{hh}"
+    }
+    var m_s = f"{mm}"
+    if mm < 10 {
+        m_s = f"0{mm}"
+    }
+    var s_s = f"{ss}"
+    if ss < 10 {
+        s_s = f"0{ss}"
+    }
+    var r_s = f"{rem}"
+    if rem < 10 {
+        r_s = f"00{rem}"
+    } else if rem < 100 {
+        r_s = f"0{rem}"
+    }
+    return f"{h_s}:{m_s}:{s_s}.{r_s}"
+}
+
+fn fmt_utc_stamp(epoch_ms: i64) -> Str {
+    let epoch = epoch_ms / 1000
+    var days = epoch / 86400
+    var sod = epoch % 86400
+    if sod < 0 {
+        sod = sod + 86400
+        days = days - 1
+    }
+    let hh = sod / 3600
+    let mm = sod % 3600 / 60
+    let ss = sod % 60
+    let z = days + 719468
+    var era = (z - 146096) / 146097
+    if z >= 0 {
+        era = z / 146097
+    }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    var y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    var m = mp - 9
+    if mp < 10 {
+        m = mp + 3
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return f"{pad4(y)}-{pad2(m)}-{pad2(d)} {pad2(hh)}:{pad2(mm)}:{pad2(ss)}"
+}
+
+pub fn tek_ts(args: StrVec) -> i64 {
+    var mode = 0
+    for a in args {
+        if a.eq("-s") == 1 {
+            mode = 1
+        } else if a.eq("-i") == 1 {
+            mode = 2
+        }
+    }
+    let start_ms = unix_time_ms()
+    var prev_ms = start_ms
+    let r = io_open_stdin()
+    while io_eof(r) == 0 {
+        let line = io_read_line(r)
+        if io_eof(r) == 1 && line.len() == 0 {
+            break
+        }
+        let now = unix_time_ms()
+        var stamp = ""
+        if mode == 1 {
+            stamp = fmt_hms_ms(now - start_ms)
+        } else if mode == 2 {
+            stamp = fmt_hms_ms(now - prev_ms)
+            prev_ms = now
+        } else {
+            stamp = fmt_utc_stamp(now)
+        }
+        let _ = stdout_write(f"{stamp} {line}\n")
+        let _ = stdout_flush()
+    }
+    let _ = io_close(r)
+    return 0
+}
+
+fn sig_num_to_name(num: i64) -> Str {
+    if num == 1 {
+        return "HUP"
+    }
+    if num == 2 {
+        return "INT"
+    }
+    if num == 3 {
+        return "QUIT"
+    }
+    if num == 4 {
+        return "ILL"
+    }
+    if num == 5 {
+        return "TRAP"
+    }
+    if num == 6 {
+        return "ABRT"
+    }
+    if num == 7 {
+        return "BUS"
+    }
+    if num == 8 {
+        return "FPE"
+    }
+    if num == 9 {
+        return "KILL"
+    }
+    if num == 10 {
+        return "USR1"
+    }
+    if num == 11 {
+        return "SEGV"
+    }
+    if num == 12 {
+        return "USR2"
+    }
+    if num == 13 {
+        return "PIPE"
+    }
+    if num == 14 {
+        return "ALRM"
+    }
+    if num == 15 {
+        return "TERM"
+    }
+    if num == 17 {
+        return "CHLD"
+    }
+    if num == 18 {
+        return "CONT"
+    }
+    if num == 19 {
+        return "STOP"
+    }
+    if num == 20 {
+        return "TSTP"
+    }
+    return ""
+}
+
+fn sig_name_to_canonical(raw: Str) -> Str {
+    let s = raw.to_upper()
+    if is_all_digits(s) == 1 {
+        let n = s.to_i64(15)
+        let nm = sig_num_to_name(n)
+        if nm.len() > 0 {
+            return f"SIG{nm}"
+        }
+        return s
+    }
+    if s.starts_with("SIG") == 1 {
+        return s
+    }
+    return f"SIG{s}"
+}
+
+pub fn tek_kill(args: StrVec) -> i64
+    needs { SysRaw }
+{
+    if args.len() == 0 {
+        let _ = eprint_str("usage: kill [-s SIGNAL | -SIGNAL | -l [num]] <pid>...")
+        return 2
+    }
+    var sig = "SIGTERM"
+    let pids = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-l") == 1 || a.eq("--list") == 1 {
+            if i + 1 < args.len() {
+                let q = args.get(i + 1)
+                var num = q.to_i64(-1)
+                if num > 128 {
+                    num = num - 128
+                }
+                let nm = sig_num_to_name(num)
+                if nm.len() > 0 {
+                    let _ = stdout_write(f"{nm}\n")
+                    let _ = stdout_flush()
+                    return 0
+                }
+                return 1
+            }
+            var k = 1
+            while k <= 20 {
+                let nm = sig_num_to_name(k)
+                if nm.len() > 0 {
+                    let _ = stdout_write(f"{k}) SIG{nm}  ")
+                }
+                k = k + 1
+            }
+            let _ = stdout_write("\n")
+            let _ = stdout_flush()
+            return 0
+        } else if a.eq("-s") == 1 && i + 1 < args.len() {
+            i = i + 1
+            sig = sig_name_to_canonical(args.get(i))
+        } else if a.starts_with("-") == 1 && a.len() > 1 && pids.len() == 0 {
+            sig = sig_name_to_canonical(a.slice(1, a.len()))
+        } else {
+            let _ = pids.push(a)
+        }
+        i = i + 1
+    }
+    var rc = 0
+    for ps in pids {
+        let pid = ps.to_i64(-1)
+        var sent = 0
+        if pid > 0 {
+            trusted {
+                sent = sys_kill(pid, sig)
+            }
+        }
+        if pid <= 0 || sent == 0 {
+            let _ = eprint_str(f"kill: ({ps}) - failed to send {sig}")
+            rc = 1
+        }
+    }
+    return rc
+}
+
+pub fn tek_ps(args: StrVec) -> i64 {
+    var show_all = 0
+    var aux_mode = 0
+    for a in args {
+        if a.eq("-e") == 1 || a.eq("-A") == 1 || a.eq("-ef") == 1 || a.eq("-aux") == 1 || a.eq("aux") == 1 {
+            show_all = 1
+        }
+        if a.eq("aux") == 1 || a.eq("-aux") == 1 {
+            aux_mode = 1
+        }
+    }
+    let my_uid = sys_getuid()
+    let entries = fs_readdir("/proc")
+    if aux_mode == 1 {
+        let _ = stdout_write("USER        PID STAT    RSS COMMAND\n")
+    } else {
+        let _ = stdout_write("    PID    PPID STAT COMM             CMD\n")
+    }
+    for name in entries {
+        if is_all_digits(name) == 0 {
+            continue
+        }
+        let stat_s = fs_read_str(f"/proc/{name}/stat")
+        if stat_s.len() == 0 {
+            continue
+        }
+        let lp = stat_s.index_of("(")
+        let rp = stat_s.index_of(")")
+        if lp < 0 || rp <= lp {
+            continue
+        }
+        let comm = stat_s.slice(lp + 1, rp)
+        let rest = split_ws_fields(stat_s.slice(rp + 2, stat_s.len()))
+        if rest.len() < 22 {
+            continue
+        }
+        let state = rest.get(0)
+        let ppid = rest.get(1)
+        let rss_kb = rest.get(21).to_i64(0) * 4
+        let uid = fs_stat_uid(f"/proc/{name}")
+        if show_all == 0 && uid != my_uid {
+            continue
+        }
+        var cmd = proc_read_cmdline(name)
+        if cmd.len() == 0 {
+            cmd = f"[{comm}]"
+        }
+        if aux_mode == 1 {
+            let user = sys_username(uid).pad_right(10)
+            let p_s = name.pad_left(6)
+            let r_s = f"{rss_kb}".pad_left(7)
+            let _ = stdout_write(f"{user} {p_s} {state.pad_right(4)} {r_s} {cmd}\n")
+        } else {
+            let p_s = name.pad_left(7)
+            let pp_s = ppid.pad_left(7)
+            let _ = stdout_write(f"{p_s} {pp_s} {state.pad_right(4)} {comm.pad_right(16)} {cmd}\n")
+        }
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_pgrep(args: StrVec) -> i64 {
+    var full = 0
+    var list_name = 0
+    var count_only = 0
+    var exact = 0
+    var invert = 0
+    var pat = ""
+    for a in args {
+        if a.eq("-f") == 1 {
+            full = 1
+        } else if a.eq("-l") == 1 {
+            list_name = 1
+        } else if a.eq("-c") == 1 {
+            count_only = 1
+        } else if a.eq("-x") == 1 {
+            exact = 1
+        } else if a.eq("-v") == 1 {
+            invert = 1
+        } else if a.starts_with("-") == 0 {
+            pat = a
+        }
+    }
+    if pat.len() == 0 {
+        let _ = eprint_str("usage: pgrep [-flcxv] <pattern>")
+        return 2
+    }
+    let self_pid = sys_getpid()
+    let entries = fs_readdir("/proc")
+    var hits = 0
+    for name in entries {
+        if is_all_digits(name) == 0 {
+            continue
+        }
+        let pid = name.to_i64(0)
+        if pid == self_pid {
+            continue
+        }
+        let comm = fs_read_str(f"/proc/{name}/comm").trim()
+        if comm.len() == 0 {
+            continue
+        }
+        var hay = comm
+        if full == 1 {
+            let cl = proc_read_cmdline(name)
+            if cl.len() > 0 {
+                hay = cl
+            }
+        }
+        var m = 0
+        if exact == 1 {
+            m = hay.eq(pat)
+        } else {
+            m = hay.contains(pat)
+        }
+        if invert == 1 {
+            m = 1 - m
+        }
+        if m == 1 {
+            hits = hits + 1
+            if count_only == 0 {
+                if list_name == 1 {
+                    let _ = stdout_write(f"{name} {hay}\n")
+                } else {
+                    let _ = stdout_write(f"{name}\n")
+                }
+            }
+        }
+    }
+    if count_only == 1 {
+        let _ = stdout_write(f"{hits}\n")
+    }
+    let _ = stdout_flush()
+    if hits > 0 {
+        return 0
+    }
+    return 1
+}
+
+pub fn tek_pkill(args: StrVec) -> i64
+    needs { SysRaw }
+{
+    var full = 0
+    var exact = 0
+    var sig = "SIGTERM"
+    var pat = ""
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-f") == 1 {
+            full = 1
+        } else if a.eq("-x") == 1 {
+            exact = 1
+        } else if a.eq("-s") == 1 && i + 1 < args.len() {
+            i = i + 1
+            sig = sig_name_to_canonical(args.get(i))
+        } else if a.starts_with("-") == 1 && a.len() > 1 {
+            sig = sig_name_to_canonical(a.slice(1, a.len()))
+        } else {
+            pat = a
+        }
+        i = i + 1
+    }
+    if pat.len() == 0 {
+        let _ = eprint_str("usage: pkill [-fx] [-SIGNAL] <pattern>")
+        return 2
+    }
+    let self_pid = sys_getpid()
+    let entries = fs_readdir("/proc")
+    var hits = 0
+    for name in entries {
+        if is_all_digits(name) == 0 {
+            continue
+        }
+        let pid = name.to_i64(0)
+        if pid == self_pid {
+            continue
+        }
+        let comm = fs_read_str(f"/proc/{name}/comm").trim()
+        if comm.len() == 0 {
+            continue
+        }
+        var hay = comm
+        if full == 1 {
+            let cl = proc_read_cmdline(name)
+            if cl.len() > 0 {
+                hay = cl
+            }
+        }
+        var m = hay.contains(pat)
+        if exact == 1 {
+            m = hay.eq(pat)
+        }
+        if m == 1 {
+            var sent = 0
+            trusted {
+                sent = sys_kill(pid, sig)
+            }
+            if sent == 1 {
+                hits = hits + 1
+            }
+        }
+    }
+    if hits > 0 {
+        return 0
+    }
+    return 1
+}
+
+fn emit_proc_net_table(proto: Str, path: Str, is_v6: i64, listening_only: i64, all_mode: i64, is_netstat: i64) -> i64 {
+    let lines = io_read_lines(path)
+    var i = 1
+    while i < lines.len() {
+        let cols = split_ws_fields(lines.get(i))
+        if cols.len() >= 10 {
+            let local_raw = cols.get(1)
+            let rem_raw = cols.get(2)
+            let st_code = parse_hex_str(cols.get(3))
+            let is_listen = st_code == 10 || proto.starts_with("udp") == 1 && st_code == 7
+            var show = 1
+            if listening_only == 1 && is_listen == false {
+                show = 0
+            } else if all_mode == 0 && listening_only == 0 && is_listen {
+                show = 0
+            }
+            if show == 1 {
+                let lc = local_raw.index_of(":")
+                let rc = rem_raw.index_of(":")
+                if lc > 0 && rc > 0 {
+                    var lip = decode_ipv4_hex_le(local_raw.slice(0, lc))
+                    var rip = decode_ipv4_hex_le(rem_raw.slice(0, rc))
+                    if is_v6 == 1 {
+                        lip = f"[{decode_ipv6_hex(local_raw.slice(0, lc))}]"
+                        rip = f"[{decode_ipv6_hex(rem_raw.slice(0, rc))}]"
+                    }
+                    let lport = parse_hex_str(local_raw.slice(lc + 1, local_raw.len()))
+                    let rport = parse_hex_str(rem_raw.slice(rc + 1, rem_raw.len()))
+                    let st_s = tcp_state_name(st_code)
+                    let la = f"{lip}:{lport}".pad_right(26)
+                    let ra = f"{rip}:{rport}".pad_right(26)
+                    if is_netstat == 1 {
+                        let _ = stdout_write(f"{proto.pad_right(6)} {la} {ra} {st_s}\n")
+                    } else {
+                        let _ = stdout_write(f"{proto.pad_right(6)} {st_s.pad_right(11)} {la} {ra}\n")
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+pub fn tek_ss(args: StrVec) -> i64 {
+    var want_tcp = 0
+    var want_udp = 0
+    var listening = 0
+    var all_mode = 0
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 116 {
+                    want_tcp = 1
+                } else if c == 117 {
+                    want_udp = 1
+                } else if c == 108 {
+                    listening = 1
+                } else if c == 97 {
+                    all_mode = 1
+                }
+                k = k + 1
+            }
+        }
+    }
+    if want_tcp == 0 && want_udp == 0 {
+        want_tcp = 1
+        want_udp = 1
+    }
+    if listening == 0 && all_mode == 0 {
+        all_mode = 1
+    }
+    let _ = stdout_write("Netid  State       Local Address:Port         Peer Address:Port\n")
+    if want_tcp == 1 {
+        let _ = emit_proc_net_table("tcp", "/proc/net/tcp", 0, listening, all_mode, 0)
+        let _ = emit_proc_net_table("tcp6", "/proc/net/tcp6", 1, listening, all_mode, 0)
+    }
+    if want_udp == 1 {
+        let _ = emit_proc_net_table("udp", "/proc/net/udp", 0, listening, all_mode, 0)
+        let _ = emit_proc_net_table("udp6", "/proc/net/udp6", 1, listening, all_mode, 0)
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_netstat(args: StrVec) -> i64 {
+    var want_route = 0
+    var numeric = 0
+    var want_tcp = 0
+    var want_udp = 0
+    var listening = 0
+    var all_mode = 0
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 114 {
+                    want_route = 1
+                } else if c == 110 {
+                    numeric = 1
+                } else if c == 116 {
+                    want_tcp = 1
+                } else if c == 117 {
+                    want_udp = 1
+                } else if c == 108 {
+                    listening = 1
+                } else if c == 97 {
+                    all_mode = 1
+                }
+                k = k + 1
+            }
+        }
+    }
+    if want_route == 1 {
+        return tek_route_list(numeric)
+    }
+    if want_tcp == 0 && want_udp == 0 {
+        want_tcp = 1
+        want_udp = 1
+    }
+    if listening == 0 && all_mode == 0 {
+        all_mode = 1
+    }
+    let _ = stdout_write("Proto  Local Address              Foreign Address            State\n")
+    if want_tcp == 1 {
+        let _ = emit_proc_net_table("tcp", "/proc/net/tcp", 0, listening, all_mode, 1)
+        let _ = emit_proc_net_table("tcp6", "/proc/net/tcp6", 1, listening, all_mode, 1)
+    }
+    if want_udp == 1 {
+        let _ = emit_proc_net_table("udp", "/proc/net/udp", 0, listening, all_mode, 1)
+        let _ = emit_proc_net_table("udp6", "/proc/net/udp6", 1, listening, all_mode, 1)
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_lsof(args: StrVec) -> i64 {
+    var filter_pid = ""
+    var filter_cmd = ""
+    var net_only = 0
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-p") == 1 && i + 1 < args.len() {
+            i = i + 1
+            filter_pid = args.get(i)
+        } else if a.starts_with("-p") == 1 && a.len() > 2 {
+            filter_pid = a.slice(2, a.len())
+        } else if a.eq("-c") == 1 && i + 1 < args.len() {
+            i = i + 1
+            filter_cmd = args.get(i)
+        } else if a.starts_with("-i") == 1 {
+            net_only = 1
+        }
+        i = i + 1
+    }
+    let _ = stdout_write("COMMAND          PID   USER     FD TYPE   NAME\n")
+    let pids = svec_new()
+    if filter_pid.len() > 0 {
+        let _ = pids.push(filter_pid)
+    } else {
+        for e in fs_readdir("/proc") {
+            if is_all_digits(e) == 1 {
+                let _ = pids.push(e)
+            }
+        }
+    }
+    for pid_s in pids {
+        let comm = fs_read_str(f"/proc/{pid_s}/comm").trim()
+        if comm.len() == 0 {
+            continue
+        }
+        if filter_cmd.len() > 0 && comm.contains(filter_cmd) == 0 {
+            continue
+        }
+        let user = sys_username(fs_stat_uid(f"/proc/{pid_s}")).pad_right(8)
+        let fds = fs_readdir(f"/proc/{pid_s}/fd")
+        for fd in fds {
+            let tgt = fs_readlink(f"/proc/{pid_s}/fd/{fd}")
+            if tgt.len() == 0 {
+                continue
+            }
+            var ftype = "REG"
+            if tgt.starts_with("socket:") == 1 {
+                ftype = "SOCK"
+            } else if tgt.starts_with("pipe:") == 1 {
+                ftype = "FIFO"
+            } else if tgt.starts_with("/dev/") == 1 {
+                ftype = "CHR"
+            }
+            if net_only == 1 && ftype.eq("SOCK") == 0 {
+                continue
+            }
+            let _ = stdout_write(f"{comm.pad_right(16)} {pid_s.pad_left(5)} {user} {fd.pad_left(4)} {ftype.pad_right(6)} {tgt}\n")
+        }
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_top_batch(args: StrVec) -> i64 {
+    var iters = 1
+    var delay_ms = 1000
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-n") == 1 && i + 1 < args.len() {
+            i = i + 1
+            iters = args.get(i).to_i64(1)
+        } else if a.starts_with("-n") == 1 && a.len() > 2 {
+            iters = a.slice(2, a.len()).to_i64(1)
+        } else if a.eq("-d") == 1 && i + 1 < args.len() {
+            i = i + 1
+            delay_ms = args.get(i).to_i64(1) * 1000
+        }
+        i = i + 1
+    }
+    if iters <= 0 {
+        iters = 1
+    }
+    var iter = 0
+    while iter < iters {
+        let la = fs_read_str("/proc/loadavg").trim()
+        let up = fs_read_str("/proc/uptime").trim().split_get(" ", 0)
+        var mem_tot = 0
+        var mem_avail = 0
+        for ml in io_read_lines("/proc/meminfo") {
+            let flds = split_ws_fields(ml)
+            if flds.len() >= 2 {
+                if flds.get(0).eq("MemTotal:") == 1 {
+                    mem_tot = flds.get(1).to_i64(0) / 1024
+                } else if flds.get(0).eq("MemAvailable:") == 1 {
+                    mem_avail = flds.get(1).to_i64(0) / 1024
+                }
+            }
+        }
+        let entries = fs_readdir("/proc")
+        var n_procs = 0
+        let rows = svec_new()
+        for name in entries {
+            if is_all_digits(name) == 0 {
+                continue
+            }
+            n_procs = n_procs + 1
+            let stat_s = fs_read_str(f"/proc/{name}/stat")
+            let lp = stat_s.index_of("(")
+            let rp = stat_s.index_of(")")
+            if lp < 0 || rp <= lp {
+                continue
+            }
+            let comm = stat_s.slice(lp + 1, rp)
+            let rest = split_ws_fields(stat_s.slice(rp + 2, stat_s.len()))
+            if rest.len() < 22 {
+                continue
+            }
+            let st = rest.get(0)
+            let rss_kb = rest.get(21).to_i64(0) * 4
+            let user = sys_username(fs_stat_uid(f"/proc/{name}")).pad_right(10)
+            let _ = rows.push(f"{name.pad_left(7)} {user} {st.pad_right(4)} {f\"{rss_kb}\".pad_left(9)} {comm}")
+        }
+        let _ = stdout_write(f"tekbox top - up {up}s, load average: {la}\n")
+        let _ = stdout_write(f"Tasks: {n_procs} total | MiB Mem: {mem_tot} total, {mem_avail} avail\n")
+        let _ = stdout_write("    PID USER       STAT    RSS_KB COMMAND\n")
+        var k = 0
+        while k < rows.len() && k < 25 {
+            let _ = stdout_write(f"{rows.get(k)}\n")
+            k = k + 1
+        }
+        let _ = stdout_flush()
+        iter = iter + 1
+        if iter < iters && delay_ms > 0 {
+            let _ = time_sleep_ms(delay_ms)
+        }
+    }
+    return 0
+}
+
+pub fn tek_mktemp(args: StrVec) -> i64 {
+    var make_dir = 0
+    var dry_run = 0
+    var tmpdir = env_get("TMPDIR")
+    if tmpdir.len() == 0 {
+        tmpdir = "/tmp"
+    }
+    var tmpl = ""
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-d") == 1 || a.eq("--directory") == 1 {
+            make_dir = 1
+        } else if a.eq("-u") == 1 || a.eq("--dry-run") == 1 {
+            dry_run = 1
+        } else if a.eq("-p") == 1 && i + 1 < args.len() {
+            i = i + 1
+            tmpdir = args.get(i)
+        } else if a.starts_with("--tmpdir=") == 1 {
+            tmpdir = a.slice(9, a.len())
+        } else if a.eq("--tmpdir") == 1 || a.eq("-t") == 1 || a.eq("-q") == 1 {
+            i = i
+        } else if a.starts_with("-") == 0 {
+            tmpl = a
+        }
+        i = i + 1
+    }
+    if tmpl.len() == 0 {
+        tmpl = path_join(tmpdir, "tmp.XXXXXXXXXX")
+    } else if tmpl.contains("/") == 0 {
+        tmpl = path_join(tmpdir, tmpl)
+    }
+    let alpha = buf_from_str("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    let tb = buf_from_str(tmpl)
+    let tn = buf_len(tb)
+    var x_end = tn
+    var x_start = tn
+    while x_start > 0 && buf_get(tb, x_start - 1) == 88 {
+        x_start = x_start - 1
+    }
+    var attempt = 0
+    while attempt < 64 {
+        var j = x_start
+        while j < x_end {
+            let rv = ushr(urandom_i64(), 1) % 62
+            let _ = buf_set(tb, j, buf_get(alpha, rv))
+            j = j + 1
+        }
+        let cand = buf_to_str(tb, 0, tn)
+        if dry_run == 1 {
+            let _ = stdout_write(f"{cand}\n")
+            let _ = stdout_flush()
+            let _ = buf_free(tb)
+            let _ = buf_free(alpha)
+            return 0
+        }
+        var ok = 0
+        if make_dir == 1 {
+            ok = fs_mkdir_mode(cand, 448)
+        } else {
+            ok = fs_create_excl(cand, 384)
+        }
+        if ok == 1 {
+            let _ = stdout_write(f"{cand}\n")
+            let _ = stdout_flush()
+            let _ = buf_free(tb)
+            let _ = buf_free(alpha)
+            return 0
+        }
+        attempt = attempt + 1
+    }
+    let _ = buf_free(tb)
+    let _ = buf_free(alpha)
+    let _ = eprint_str(f"mktemp: failed to create unique path from `{tmpl}`")
+    return 1
+}

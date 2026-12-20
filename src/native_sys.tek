@@ -1,0 +1,1390 @@
+//! Pure native `.tek` binary, filesystem, `/proc`, and system applets:
+//! `hex`/`xxd`, `dd`, `clear`, `tty`, `rmdir`, `readlink`, `realpath`, `ln`, `touch`,
+//! `whoami`, `hostname`, `nproc`, `uptime`, `free`, `sysctl`, `arp`, `mount` (list),
+//! `route` (list), `tree`, `uuid`, `combine`, `sleep`, `which`, `du`, `cp`.
+fn hex_nibble(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+pub fn tek_xxd(args: StrVec) -> i64 {
+    var reverse = 0
+    var plain = 0
+    var cols = 16
+    var path = "-"
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-r") == 1 {
+            reverse = 1
+        } else if a.eq("-p") == 1 || a.eq("-ps") == 1 {
+            plain = 1
+        } else if a.eq("-c") == 1 && i + 1 < args.len() {
+            i = i + 1
+            cols = args.get(i).to_i64(16)
+            if cols < 1 {
+                cols = 16
+            }
+        } else {
+            path = a
+        }
+        i = i + 1
+    }
+    let inp = buf_read_file(path)
+    if inp == 0 {
+        let _ = eprint_str(f"xxd: {path}: No such file or directory")
+        return 1
+    }
+    let n = buf_len(inp)
+    if reverse == 1 {
+        let out = buf_new(n / 2 + 16)
+        var hi = -1
+        var p = 0
+        while p < n {
+            let v = hex_nibble(buf_get(inp, p))
+            if v >= 0 {
+                if hi < 0 {
+                    hi = v
+                } else {
+                    let _ = buf_push(out, hi << 4 | v)
+                    hi = -1
+                }
+            }
+            p = p + 1
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = buf_free(inp)
+        return 0
+    }
+    if plain == 1 {
+        let out = buf_new(n * 2 + n / 30 + 16)
+        var p = 0
+        var c = 0
+        while p < n {
+            let _ = buf_push_hex_u8(out, buf_get(inp, p))
+            c = c + 1
+            if c == 30 {
+                let _ = buf_push(out, 10)
+                c = 0
+            }
+            p = p + 1
+        }
+        if c > 0 {
+            let _ = buf_push(out, 10)
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = buf_free(inp)
+        return 0
+    }
+    let hex = buf_from_str("0123456789abcdef")
+    let out = buf_new(n * 5 + 128)
+    var off = 0
+    while off < n {
+        var shift = 28
+        while shift >= 0 {
+            let _ = buf_push(out, buf_get(hex, ushr(off, shift) & 15))
+            shift = shift - 4
+        }
+        let _ = buf_push(out, 58)
+        let _ = buf_push(out, 32)
+        var k = 0
+        while k < cols {
+            if off + k < n {
+                let _ = buf_push_hex_u8(out, buf_get(inp, off + k))
+            } else {
+                let _ = buf_push(out, 32)
+                let _ = buf_push(out, 32)
+            }
+            if k & 1 == 1 {
+                let _ = buf_push(out, 32)
+            }
+            k = k + 1
+        }
+        let _ = buf_push(out, 32)
+        k = 0
+        while k < cols && off + k < n {
+            let b = buf_get(inp, off + k)
+            if b >= 32 && b <= 126 {
+                let _ = buf_push(out, b)
+            } else {
+                let _ = buf_push(out, 46)
+            }
+            k = k + 1
+        }
+        let _ = buf_push(out, 10)
+        off = off + cols
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = buf_free(hex)
+    let _ = buf_free(inp)
+    return 0
+}
+
+fn parse_dd_num(s: Str) -> i64 {
+    let n = s.len()
+    if n == 0 {
+        return -1
+    }
+    let last = s.byte_at(n - 1)
+    var mult = 1
+    var end = n
+    if last == 99 {
+        mult = 1
+        end = n - 1
+    } else if last == 119 {
+        mult = 2
+        end = n - 1
+    } else if last == 98 {
+        mult = 512
+        end = n - 1
+    } else if last == 75 || last == 107 {
+        mult = 1024
+        end = n - 1
+    } else if last == 77 {
+        mult = 1048576
+        end = n - 1
+    } else if last == 71 {
+        mult = 1073741824
+        end = n - 1
+    }
+    return s.slice(0, end).to_i64(-1) * mult
+}
+
+pub fn tek_dd(args: StrVec) -> i64 {
+    var if_path = "-"
+    var of_path = ""
+    var ibs = 512
+    var obs = 512
+    var count = -1
+    var skip = 0
+    var seek = 0
+    var ucase = 0
+    var lcase = 0
+    var sync_pad = 0
+    var status_none = 0
+    let max_blk = 67108864
+    for a in args {
+        let eq = a.index_of("=")
+        if eq <= 0 {
+            let _ = eprint_str(f"dd: unrecognized operand `{a}`")
+            return 1
+        }
+        let k = a.slice(0, eq)
+        let v = a.slice(eq + 1, a.len())
+        if k.eq("if") == 1 {
+            if_path = v
+        } else if k.eq("of") == 1 {
+            of_path = v
+        } else if k.eq("bs") == 1 {
+            let n = parse_dd_num(v)
+            if n <= 0 || n > max_blk {
+                let _ = eprint_str(f"dd: invalid or oversized bs `{v}` (max 64M)")
+                return 1
+            }
+            ibs = n
+            obs = n
+        } else if k.eq("ibs") == 1 {
+            let n = parse_dd_num(v)
+            if n <= 0 || n > max_blk {
+                let _ = eprint_str(f"dd: invalid or oversized ibs `{v}` (max 64M)")
+                return 1
+            }
+            ibs = n
+        } else if k.eq("obs") == 1 {
+            let n = parse_dd_num(v)
+            if n <= 0 || n > max_blk {
+                let _ = eprint_str(f"dd: invalid or oversized obs `{v}` (max 64M)")
+                return 1
+            }
+            obs = n
+        } else if k.eq("count") == 1 {
+            count = parse_dd_num(v)
+        } else if k.eq("skip") == 1 {
+            skip = parse_dd_num(v)
+        } else if k.eq("seek") == 1 {
+            seek = parse_dd_num(v)
+        } else if k.eq("conv") == 1 {
+            if v.contains("ucase") == 1 {
+                ucase = 1
+            }
+            if v.contains("lcase") == 1 {
+                lcase = 1
+            }
+            if v.contains("sync") == 1 {
+                sync_pad = 1
+            }
+        } else if k.eq("status") == 1 {
+            if v.eq("none") == 1 {
+                status_none = 1
+            }
+        }
+    }
+    var inp = 0
+    var st = skip * ibs
+    var avail = 0
+    if count >= 0 && (if_path.eq("-") == 1 || fs_stat_is_file(if_path) == 0) {
+        let r = io_open_read(if_path)
+        if r < 0 {
+            let _ = eprint_str(f"dd: opening `{if_path}` failed")
+            return 1
+        }
+        var to_skip = skip * ibs
+        while to_skip > 0 && io_eof(r) == 0 {
+            var ask = to_skip
+            if ask > 65536 {
+                ask = 65536
+            }
+            let ch = io_read_chunk(r, ask)
+            if ch.len() == 0 {
+                break
+            }
+            to_skip = to_skip - ch.len()
+        }
+        let want = count * ibs
+        inp = buf_new(want + 16)
+        var rem = want
+        while rem > 0 && io_eof(r) == 0 {
+            var ask = rem
+            if ask > 65536 {
+                ask = 65536
+            }
+            let ch = io_read_chunk(r, ask)
+            let cl = ch.len()
+            if cl == 0 {
+                break
+            }
+            var j = 0
+            while j < cl {
+                let _ = buf_push(inp, bytes_get_u8(ch, j))
+                j = j + 1
+            }
+            rem = rem - cl
+        }
+        let _ = io_close(r)
+        st = 0
+        avail = buf_len(inp)
+    } else {
+        inp = buf_read_file(if_path)
+        if inp == 0 {
+            let _ = eprint_str(f"dd: opening `{if_path}` failed")
+            return 1
+        }
+        let n = buf_len(inp)
+        if st > n {
+            st = n
+        }
+        avail = n - st
+        if count >= 0 {
+            let want = count * ibs
+            if want < avail {
+                avail = want
+            }
+        }
+    }
+    let out = buf_new(seek * obs + avail + ibs + 16)
+    if seek > 0 {
+        let _ = buf_resize(out, seek * obs)
+    }
+    let out_start = buf_len(out)
+    let _ = buf_push_buf(out, inp, st, avail)
+    if sync_pad == 1 && ibs > 0 && avail % ibs != 0 {
+        let pad = ibs - avail % ibs
+        let _ = buf_resize(out, buf_len(out) + pad)
+    }
+    if ucase == 1 {
+        var p = out_start
+        let e = buf_len(out)
+        while p < e {
+            let c = buf_get(out, p)
+            if c >= 97 && c <= 122 {
+                let _ = buf_set(out, p, c - 32)
+            }
+            p = p + 1
+        }
+    } else if lcase == 1 {
+        var p = out_start
+        let e = buf_len(out)
+        while p < e {
+            let c = buf_get(out, p)
+            if c >= 65 && c <= 90 {
+                let _ = buf_set(out, p, c + 32)
+            }
+            p = p + 1
+        }
+    }
+    let copied = buf_len(out) - out_start
+    if of_path.len() > 0 {
+        if buf_write_file(of_path, out) == 0 {
+            let _ = eprint_str(f"dd: writing `{of_path}` failed")
+            let _ = buf_free(out)
+            let _ = buf_free(inp)
+            return 1
+        }
+    } else {
+        let _ = buf_write_stdout(out)
+    }
+    if status_none == 0 {
+        let full = copied / ibs
+        let part = 0
+        let _ = eprint_str(f"{full}+{part} records in\n{full}+{part} records out\n{copied} bytes copied")
+    }
+    let _ = buf_free(out)
+    let _ = buf_free(inp)
+    return 0
+}
+
+pub fn tek_clear(args: StrVec) -> i64 {
+    var keep = 0
+    for a in args {
+        if a.eq("-x") == 1 {
+            keep = 1
+        }
+    }
+    if keep == 1 {
+        let _ = stdout_write("\x1b[H\x1b[2J")
+    } else {
+        let _ = stdout_write("\x1b[H\x1b[2J\x1b[3J")
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_tty(args: StrVec) -> i64 {
+    var silent = 0
+    for a in args {
+        if a.eq("-s") == 1 || a.eq("--silent") == 1 || a.eq("--quiet") == 1 {
+            silent = 1
+        }
+    }
+    if io_isatty(0) == 0 {
+        if silent == 0 {
+            let _ = stdout_write("not a tty\n")
+            let _ = stdout_flush()
+        }
+        return 1
+    }
+    if silent == 0 {
+        let t = fs_readlink("/proc/self/fd/0")
+        if t.len() > 0 {
+            let _ = stdout_write(f"{t}\n")
+        } else {
+            let _ = stdout_write("/dev/tty\n")
+        }
+        let _ = stdout_flush()
+    }
+    return 0
+}
+
+pub fn tek_rmdir(args: StrVec) -> i64 {
+    var parents = 0
+    var ignore_ne = 0
+    let dirs = svec_new()
+    for a in args {
+        if a.eq("-p") == 1 || a.eq("--parents") == 1 {
+            parents = 1
+        } else if a.eq("--ignore-fail-on-non-empty") == 1 {
+            ignore_ne = 1
+        } else {
+            let _ = dirs.push(a)
+        }
+    }
+    if dirs.len() == 0 {
+        let _ = eprint_str("rmdir: missing operand")
+        return 1
+    }
+    var rc = 0
+    for d in dirs {
+        var cur = d
+        while cur.len() > 0 && cur.eq("/") == 0 && cur.eq(".") == 0 {
+            if fs_rmdir(cur) == 0 {
+                if ignore_ne == 0 {
+                    let _ = eprint_str(f"rmdir: failed to remove '{cur}'")
+                    rc = 1
+                }
+                break
+            }
+            if parents == 0 {
+                break
+            }
+            cur = path_dirname(cur)
+        }
+    }
+    return rc
+}
+
+pub fn tek_readlink(args: StrVec) -> i64 {
+    var canon = 0
+    var no_nl = 0
+    let paths = svec_new()
+    for a in args {
+        if a.eq("-f") == 1 || a.eq("-e") == 1 || a.eq("-m") == 1 {
+            canon = 1
+        } else if a.eq("-n") == 1 {
+            no_nl = 1
+        } else {
+            let _ = paths.push(a)
+        }
+    }
+    var rc = 0
+    for p in paths {
+        var res = ""
+        if canon == 1 {
+            res = fs_realpath(p)
+        } else {
+            res = fs_readlink(p)
+        }
+        if res.len() == 0 {
+            rc = 1
+            continue
+        }
+        let _ = stdout_write(res)
+        if no_nl == 0 {
+            let _ = stdout_write("\n")
+        }
+    }
+    let _ = stdout_flush()
+    return rc
+}
+
+pub fn tek_realpath(args: StrVec) -> i64 {
+    var rc = 0
+    for p in args {
+        if p.starts_with("-") == 1 {
+            continue
+        }
+        let r = fs_realpath(p)
+        if r.len() == 0 {
+            let _ = eprint_str(f"realpath: {p}: No such file or directory")
+            rc = 1
+        } else {
+            let _ = stdout_write(f"{r}\n")
+        }
+    }
+    let _ = stdout_flush()
+    return rc
+}
+
+pub fn tek_ln(args: StrVec) -> i64 {
+    var sym = 0
+    var force = 0
+    let pos = svec_new()
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 && pos.len() == 0 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 115 {
+                    sym = 1
+                } else if ch == 102 {
+                    force = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = pos.push(a)
+        }
+    }
+    if pos.len() < 2 {
+        let _ = eprint_str("ln: missing file operand")
+        return 1
+    }
+    let src = pos.get(0)
+    let dst = pos.get(1)
+    if force == 1 {
+        let _ = fs_remove(dst)
+    }
+    if sym == 1 {
+        if fs_symlink(src, dst) == 0 {
+            let _ = eprint_str(f"ln: failed to create symbolic link '{dst}'")
+            return 1
+        }
+        return 0
+    }
+    if fs_copy(src, dst) == 0 {
+        let _ = eprint_str(f"ln: failed to link '{src}' -> '{dst}'")
+        return 1
+    }
+    return 0
+}
+
+pub fn tek_touch(args: StrVec) -> i64 {
+    var rc = 0
+    for a in args {
+        if a.starts_with("-") == 1 {
+            continue
+        }
+        if fs_exists_str(a) == 0 {
+            let _ = fs_write_str(a, "")
+        } else {
+            let _ = fs_append_str(a, "")
+        }
+    }
+    return rc
+}
+
+pub fn tek_whoami() -> i64 {
+    let u = sys_username(sys_getuid())
+    let _ = stdout_write(f"{u}\n")
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_hostname(args: StrVec) -> i64 {
+    var short = 0
+    for a in args {
+        if a.eq("-s") == 1 || a.eq("--short") == 1 {
+            short = 1
+        }
+    }
+    var h = fs_read_str("/proc/sys/kernel/hostname").trim()
+    if h.len() == 0 {
+        h = "localhost"
+    }
+    if short == 1 {
+        let dot = h.index_of(".")
+        if dot > 0 {
+            h = h.slice(0, dot)
+        }
+    }
+    let _ = stdout_write(f"{h}\n")
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_nproc() -> i64 {
+    let lines = io_read_lines("/proc/cpuinfo")
+    var cnt = 0
+    for l in lines {
+        if l.starts_with("processor") == 1 {
+            cnt = cnt + 1
+        }
+    }
+    if cnt < 1 {
+        cnt = 1
+    }
+    let _ = stdout_write(f"{cnt}\n")
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_uptime(args: StrVec) -> i64 {
+    var pretty = 0
+    for a in args {
+        if a.eq("-p") == 1 || a.eq("--pretty") == 1 {
+            pretty = 1
+        }
+    }
+    let up_raw = fs_read_str("/proc/uptime").trim()
+    let up_s = up_raw.split_get(" ", 0)
+    let dot = up_s.index_of(".")
+    var secs = up_s.to_i64(0)
+    if dot > 0 {
+        secs = up_s.slice(0, dot).to_i64(0)
+    }
+    let days = secs / 86400
+    let hrs = secs % 86400 / 3600
+    let mins = secs % 3600 / 60
+    if pretty == 1 {
+        if days > 0 {
+            let _ = stdout_write(f"up {days} days, {hrs} hours, {mins} minutes\n")
+        } else {
+            let _ = stdout_write(f"up {hrs} hours, {mins} minutes\n")
+        }
+        let _ = stdout_flush()
+        return 0
+    }
+    let la = fs_read_str("/proc/loadavg").trim()
+    let l1 = la.split_get(" ", 0)
+    let l5 = la.split_get(" ", 1)
+    let l15 = la.split_get(" ", 2)
+    let _ = stdout_write(f" up {days} days, {hrs}:{mins},  load average: {l1}, {l5}, {l15}\n")
+    let _ = stdout_flush()
+    return 0
+}
+
+fn fmt_human_kib(kib: i64) -> Str {
+    if kib < 1024 {
+        return f"{kib}Ki"
+    }
+    let mib = kib / 1024
+    if mib < 1024 {
+        return f"{mib}Mi"
+    }
+    let gib = mib / 1024
+    let tenths = mib % 1024 * 10 / 1024
+    return f"{gib}.{tenths}Gi"
+}
+
+pub fn tek_free(args: StrVec) -> i64 {
+    var mode = 1
+    for a in args {
+        if a.eq("-h") == 1 || a.eq("--human") == 1 {
+            mode = 4
+        } else if a.eq("-b") == 1 {
+            mode = 0
+        } else if a.eq("-k") == 1 {
+            mode = 1
+        } else if a.eq("-m") == 1 {
+            mode = 2
+        } else if a.eq("-g") == 1 {
+            mode = 3
+        }
+    }
+    let lines = io_read_lines("/proc/meminfo")
+    var mem_tot = 0
+    var mem_free = 0
+    var mem_avail = 0
+    var buffers = 0
+    var cached = 0
+    var swap_tot = 0
+    var swap_free = 0
+    for l in lines {
+        let colon = l.index_of(":")
+        if colon <= 0 {
+            continue
+        }
+        let key = l.slice(0, colon)
+        let rest = l.slice(colon + 1, l.len()).trim()
+        let val = rest.split_get(" ", 0).to_i64(0)
+        if key.eq("MemTotal") == 1 {
+            mem_tot = val
+        } else if key.eq("MemFree") == 1 {
+            mem_free = val
+        } else if key.eq("MemAvailable") == 1 {
+            mem_avail = val
+        } else if key.eq("Buffers") == 1 {
+            buffers = val
+        } else if key.eq("Cached") == 1 {
+            cached = val
+        } else if key.eq("SwapTotal") == 1 {
+            swap_tot = val
+        } else if key.eq("SwapFree") == 1 {
+            swap_free = val
+        }
+    }
+    var mem_used = mem_tot - mem_free - buffers - cached
+    if mem_used < 0 {
+        mem_used = 0
+    }
+    let swap_used = swap_tot - swap_free
+    let bc = buffers + cached
+    let _ = stdout_write("               total        used        free   buff/cache   available\n")
+    if mode == 4 {
+        let t = fmt_human_kib(mem_tot).pad_left(12)
+        let u = fmt_human_kib(mem_used).pad_left(11)
+        let fr = fmt_human_kib(mem_free).pad_left(11)
+        let bcs = fmt_human_kib(bc).pad_left(12)
+        let av = fmt_human_kib(mem_avail).pad_left(11)
+        let _ = stdout_write(f"Mem:    {t} {u} {fr} {bcs} {av}\n")
+        let st = fmt_human_kib(swap_tot).pad_left(12)
+        let su = fmt_human_kib(swap_used).pad_left(11)
+        let sf = fmt_human_kib(swap_free).pad_left(11)
+        let _ = stdout_write(f"Swap:   {st} {su} {sf}\n")
+    } else {
+        var div = 1
+        var mul = 1
+        if mode == 0 {
+            mul = 1024
+        } else if mode == 2 {
+            div = 1024
+        } else if mode == 3 {
+            div = 1048576
+        }
+        let t = f"{mem_tot * mul / div}".pad_left(12)
+        let u = f"{mem_used * mul / div}".pad_left(11)
+        let fr = f"{mem_free * mul / div}".pad_left(11)
+        let bcs = f"{bc * mul / div}".pad_left(12)
+        let av = f"{mem_avail * mul / div}".pad_left(11)
+        let _ = stdout_write(f"Mem:    {t} {u} {fr} {bcs} {av}\n")
+        let st = f"{swap_tot * mul / div}".pad_left(12)
+        let su = f"{swap_used * mul / div}".pad_left(11)
+        let sf = f"{swap_free * mul / div}".pad_left(11)
+        let _ = stdout_write(f"Swap:   {st} {su} {sf}\n")
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_sysctl(args: StrVec) -> i64 {
+    var show_all = 0
+    var vals_only = 0
+    let items = svec_new()
+    for a in args {
+        if a.eq("-a") == 1 || a.eq("--all") == 1 {
+            show_all = 1
+        } else if a.eq("-n") == 1 || a.eq("--values") == 1 {
+            vals_only = 1
+        } else if a.starts_with("-") == 1 {
+            let _ = 0
+        } else {
+            let _ = items.push(a)
+        }
+    }
+    if show_all == 1 {
+        let all = fs_walk("/proc/sys")
+        for p in all {
+            if fs_stat_is_file(p) != 1 {
+                continue
+            }
+            let rel = p.slice(10, p.len()).replace("/", ".")
+            let content = fs_read_str(p).trim()
+            if content.len() > 0 {
+                if vals_only == 1 {
+                    let _ = stdout_write(f"{content}\n")
+                } else {
+                    let _ = stdout_write(f"{rel} = {content}\n")
+                }
+            }
+        }
+        let _ = stdout_flush()
+        return 0
+    }
+    if items.len() == 0 {
+        let _ = eprint_str("sysctl: usage: sysctl [-a] [-n] [-w] KEY[=VAL]...")
+        return 1
+    }
+    var rc = 0
+    for item in items {
+        let eq = item.index_of("=")
+        if eq > 0 {
+            let key = item.slice(0, eq).trim()
+            let val = item.slice(eq + 1, item.len()).trim()
+            let rel = key.replace(".", "/")
+            let p = f"/proc/sys/{rel}"
+            if fs_write_str(p, f"{val}\n") == 0 {
+                let _ = eprint_str(f"sysctl: setting `{key}` failed")
+                rc = 1
+            } else if vals_only == 0 {
+                let _ = stdout_write(f"{key} = {val}\n")
+            }
+        } else {
+            let rel = item.trim().replace(".", "/")
+            let p = f"/proc/sys/{rel}"
+            if fs_exists_str(p) == 0 {
+                let _ = eprint_str(f"sysctl: cannot stat `{item}`")
+                rc = 1
+                continue
+            }
+            let content = fs_read_str(p).trim()
+            if vals_only == 1 {
+                let _ = stdout_write(f"{content}\n")
+            } else {
+                let _ = stdout_write(f"{item} = {content}\n")
+            }
+        }
+    }
+    let _ = stdout_flush()
+    return rc
+}
+
+pub fn tek_arp(args: StrVec) -> i64 {
+    var bsd = 0
+    var filter_if = ""
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-a") == 1 {
+            bsd = 1
+        } else if a.eq("-i") == 1 && i + 1 < args.len() {
+            i = i + 1
+            filter_if = args.get(i)
+        }
+        i = i + 1
+    }
+    let lines = io_read_lines("/proc/net/arp")
+    if bsd == 0 {
+        let _ = stdout_write("Address                  HWtype  HWaddress           Flags Mask            Iface\n")
+    }
+    var idx = 1
+    while idx < lines.len() {
+        let l = lines.get(idx).trim()
+        let b = buf_from_str(l)
+        let toks = svec_new()
+        var p = 0
+        let ln = buf_len(b)
+        while p < ln {
+            while p < ln && (buf_get(b, p) == 32 || buf_get(b, p) == 9) {
+                p = p + 1
+            }
+            let st = p
+            while p < ln && buf_get(b, p) != 32 && buf_get(b, p) != 9 {
+                p = p + 1
+            }
+            if p > st {
+                let _ = toks.push(buf_to_str(b, st, p - st))
+            }
+        }
+        let _ = buf_free(b)
+        if toks.len() >= 6 {
+            let ip = toks.get(0)
+            let hw = toks.get(1)
+            let fl = toks.get(2)
+            let mac = toks.get(3)
+            let mask = toks.get(4)
+            let ifc = toks.get(5)
+            if filter_if.len() == 0 || ifc.eq(filter_if) == 1 {
+                var hwtype = hw
+                if hw.eq("0x1") == 1 {
+                    hwtype = "ether"
+                }
+                var fstr = " "
+                if fl.eq("0x2") == 1 {
+                    fstr = "C"
+                } else if fl.eq("0x6") == 1 {
+                    fstr = "CM"
+                }
+                if bsd == 1 {
+                    let _ = stdout_write(f"? ({ip}) at {mac} [{hwtype}] on {ifc}\n")
+                } else {
+                    let c0 = ip.pad_right(24)
+                    let c1 = hwtype.pad_right(7)
+                    let c2 = mac.pad_right(19)
+                    let c3 = fstr.pad_right(5)
+                    let c4 = mask.pad_right(15)
+                    let _ = stdout_write(f"{c0} {c1} {c2} {c3} {c4} {ifc}\n")
+                }
+            }
+        }
+        idx = idx + 1
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_mount_list(want_type: Str) -> i64 {
+    let lines = io_read_lines("/proc/mounts")
+    for l in lines {
+        let dev = l.split_get(" ", 0)
+        let mp = l.split_get(" ", 1)
+        let fst = l.split_get(" ", 2)
+        let opts = l.split_get(" ", 3)
+        if dev.len() == 0 || mp.len() == 0 {
+            continue
+        }
+        if want_type.len() > 0 && fst.eq(want_type) == 0 {
+            continue
+        }
+        let _ = stdout_write(f"{dev} on {mp} type {fst} ({opts})\n")
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+fn parse_hex_str(s: Str) -> i64 {
+    var acc = 0
+    var i = 0
+    while i < s.len() {
+        let v = hex_nibble(s.byte_at(i))
+        if v >= 0 {
+            acc = acc << 4 | v
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+fn format_le_ipv4_hex(h: Str) -> Str {
+    let v = parse_hex_str(h)
+    let o0 = v & 255
+    let o1 = ushr(v, 8) & 255
+    let o2 = ushr(v, 16) & 255
+    let o3 = ushr(v, 24) & 255
+    return f"{o0}.{o1}.{o2}.{o3}"
+}
+
+pub fn tek_route_list(numeric: i64) -> i64 {
+    let lines = io_read_lines("/proc/net/route")
+    let _ = stdout_write("Kernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n")
+    var idx = 1
+    while idx < lines.len() {
+        let l = lines.get(idx)
+        let ifc = l.split_get("\t", 0)
+        if ifc.len() == 0 {
+            idx = idx + 1
+            continue
+        }
+        let dst_h = l.split_get("\t", 1)
+        let gw_h = l.split_get("\t", 2)
+        let fl_v = parse_hex_str(l.split_get("\t", 3))
+        let refc = l.split_get("\t", 4)
+        let usec = l.split_get("\t", 5)
+        let met = l.split_get("\t", 6)
+        let mask_h = l.split_get("\t", 7)
+        var dst = format_le_ipv4_hex(dst_h)
+        var gw = format_le_ipv4_hex(gw_h)
+        let mask = format_le_ipv4_hex(mask_h)
+        if numeric == 0 && dst.eq("0.0.0.0") == 1 {
+            dst = "default"
+        }
+        if numeric == 0 && gw.eq("0.0.0.0") == 1 {
+            gw = "*"
+        }
+        var fl = ""
+        if fl_v & 1 != 0 {
+            fl = f"{fl}U"
+        }
+        if fl_v & 2 != 0 {
+            fl = f"{fl}G"
+        }
+        if fl_v & 4 != 0 {
+            fl = f"{fl}H"
+        }
+        if fl_v & 8 != 0 {
+            fl = f"{fl}R"
+        }
+        let c0 = dst.pad_right(15)
+        let c1 = gw.pad_right(15)
+        let c2 = mask.pad_right(15)
+        let c3 = fl.pad_right(5)
+        let c4 = met.pad_right(6)
+        let c5 = refc.pad_right(6)
+        let c6 = usec.pad_right(3)
+        let _ = stdout_write(f"{c0} {c1} {c2} {c3} {c4} {c5} {c6} {ifc}\n")
+        idx = idx + 1
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_uuid(args: StrVec) -> i64 {
+    var v7 = 0
+    var count = 1
+    var upper = 0
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-7") == 1 || a.eq("--v7") == 1 {
+            v7 = 1
+        } else if a.eq("-4") == 1 || a.eq("--v4") == 1 {
+            v7 = 0
+        } else if a.eq("-u") == 1 || a.eq("--upper") == 1 {
+            upper = 1
+        } else if a.eq("-n") == 1 && i + 1 < args.len() {
+            i = i + 1
+            count = args.get(i).to_i64(1)
+        }
+        i = i + 1
+    }
+    let out = buf_new(count * 38)
+    let raw = buf_new(16)
+    let _ = buf_resize(raw, 16)
+    var k = 0
+    while k < count {
+        let r0 = urandom_i64()
+        let r1 = urandom_i64()
+        let _ = buf_write_u64_le(raw, 0, r0)
+        let _ = buf_write_u64_le(raw, 8, r1)
+        if v7 == 1 {
+            let ms = unix_time_ms()
+            let _ = buf_set(raw, 0, ushr(ms, 40) & 255)
+            let _ = buf_set(raw, 1, ushr(ms, 32) & 255)
+            let _ = buf_set(raw, 2, ushr(ms, 24) & 255)
+            let _ = buf_set(raw, 3, ushr(ms, 16) & 255)
+            let _ = buf_set(raw, 4, ushr(ms, 8) & 255)
+            let _ = buf_set(raw, 5, ms & 255)
+            let _ = buf_set(raw, 6, buf_get(raw, 6) & 15 | 112)
+        } else {
+            let _ = buf_set(raw, 6, buf_get(raw, 6) & 15 | 64)
+        }
+        let _ = buf_set(raw, 8, buf_get(raw, 8) & 63 | 128)
+        let start = buf_len(out)
+        var bi = 0
+        while bi < 16 {
+            if bi == 4 || bi == 6 || bi == 8 || bi == 10 {
+                let _ = buf_push(out, 45)
+            }
+            let _ = buf_push_hex_u8(out, buf_get(raw, bi))
+            bi = bi + 1
+        }
+        if upper == 1 {
+            var p = start
+            while p < buf_len(out) {
+                let c = buf_get(out, p)
+                if c >= 97 && c <= 122 {
+                    let _ = buf_set(out, p, c - 32)
+                }
+                p = p + 1
+            }
+        }
+        let _ = buf_push(out, 10)
+        k = k + 1
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(raw)
+    let _ = buf_free(out)
+    return 0
+}
+
+pub fn tek_combine(args: StrVec) -> i64 {
+    if args.len() < 3 {
+        let _ = eprint_str("usage: combine <file1> <and|not|or|xor> <file2>")
+        return 2
+    }
+    let f1 = args.get(0)
+    let op = args.get(1).to_lower()
+    let f2 = args.get(2)
+    let l1 = io_read_lines(f1)
+    let l2 = io_read_lines(f2)
+    let m2 = smap_new()
+    for s in l2 {
+        let _ = m2.set_i64(s, 1)
+    }
+    let out = buf_new(4096)
+    if op.eq("and") == 1 {
+        for s in l1 {
+            if m2.get_i64(s) == 1 {
+                let _ = buf_push_str(out, s)
+                let _ = buf_push(out, 10)
+            }
+        }
+    } else if op.eq("not") == 1 {
+        for s in l1 {
+            if m2.get_i64(s) == 0 {
+                let _ = buf_push_str(out, s)
+                let _ = buf_push(out, 10)
+            }
+        }
+    } else if op.eq("or") == 1 {
+        let seen = smap_new()
+        for s in l1 {
+            if seen.get_i64(s) == 0 {
+                let _ = seen.set_i64(s, 1)
+                let _ = buf_push_str(out, s)
+                let _ = buf_push(out, 10)
+            }
+        }
+        for s in l2 {
+            if seen.get_i64(s) == 0 {
+                let _ = seen.set_i64(s, 1)
+                let _ = buf_push_str(out, s)
+                let _ = buf_push(out, 10)
+            }
+        }
+    } else if op.eq("xor") == 1 {
+        let m1 = smap_new()
+        for s in l1 {
+            let _ = m1.set_i64(s, 1)
+        }
+        for s in l1 {
+            if m2.get_i64(s) == 0 {
+                let _ = buf_push_str(out, s)
+                let _ = buf_push(out, 10)
+            }
+        }
+        for s in l2 {
+            if m1.get_i64(s) == 0 {
+                let _ = buf_push_str(out, s)
+                let _ = buf_push(out, 10)
+            }
+        }
+    } else {
+        let _ = eprint_str(f"combine: unknown operation `{op}` (expected and|not|or|xor)")
+        let _ = buf_free(out)
+        return 2
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    return 0
+}
+
+fn tree_walk(dir: Str, prefix: Str, depth: i64, max_depth: i64, show_all: i64, dirs_only: i64, out: i64) -> i64 {
+    if depth >= 256 || max_depth > 0 && depth >= max_depth {
+        return 0
+    }
+    let raw = fs_readdir(dir)
+    let _ = raw.sort()
+    let filtered = svec_new()
+    for name in raw {
+        if show_all == 0 && name.starts_with(".") == 1 {
+            continue
+        }
+        let full = path_join(dir, name)
+        if dirs_only == 1 && fs_stat_is_dir(full) != 1 {
+            continue
+        }
+        let _ = filtered.push(name)
+    }
+    let total = filtered.len()
+    var i = 0
+    while i < total {
+        let name = filtered.get(i)
+        let is_last = i + 1 == total
+        let full = path_join(dir, name)
+        let _ = buf_push_str(out, prefix)
+        if is_last {
+            let _ = buf_push_str(out, "└── ")
+        } else {
+            let _ = buf_push_str(out, "├── ")
+        }
+        let _ = buf_push_str(out, name)
+        let _ = buf_push(out, 10)
+        if fs_stat_is_dir(full) == 1 && fs_stat_is_symlink(full) == 0 {
+            var next_pre = f"{prefix}│   "
+            if is_last {
+                next_pre = f"{prefix}    "
+            }
+            let _ = tree_walk(full, next_pre, depth + 1, max_depth, show_all, dirs_only, out)
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+pub fn tek_tree(args: StrVec) -> i64 {
+    var show_all = 0
+    var dirs_only = 0
+    var max_depth = 0
+    var root = "."
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-a") == 1 {
+            show_all = 1
+        } else if a.eq("-d") == 1 {
+            dirs_only = 1
+        } else if a.eq("-L") == 1 && i + 1 < args.len() {
+            i = i + 1
+            max_depth = args.get(i).to_i64(0)
+        } else if a.starts_with("-") == 0 {
+            root = a
+        }
+        i = i + 1
+    }
+    let out = buf_new(4096)
+    let _ = buf_push_str(out, root)
+    let _ = buf_push(out, 10)
+    let _ = tree_walk(root, "", 0, max_depth, show_all, dirs_only, out)
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    return 0
+}
+
+pub fn tek_sleep(args: StrVec) -> i64 {
+    if args.len() == 0 {
+        let _ = eprint_str("sleep: missing operand")
+        return 1
+    }
+    var total_ms = 0
+    for a in args {
+        var mult = 1000
+        var s = a
+        if s.ends_with("m") == 1 {
+            mult = 60000
+            s = s.slice(0, s.len() - 1)
+        } else if s.ends_with("h") == 1 {
+            mult = 3600000
+            s = s.slice(0, s.len() - 1)
+        } else if s.ends_with("s") == 1 {
+            s = s.slice(0, s.len() - 1)
+        }
+        let dot = s.index_of(".")
+        if dot >= 0 {
+            let whole = s.slice(0, dot).to_i64(0)
+            let frac_s = s.slice(dot + 1, s.len())
+            var ms_part = 0
+            if frac_s.len() == 1 {
+                ms_part = frac_s.to_i64(0) * 100
+            } else if frac_s.len() == 2 {
+                ms_part = frac_s.to_i64(0) * 10
+            } else if frac_s.len() >= 3 {
+                ms_part = frac_s.slice(0, 3).to_i64(0)
+            }
+            total_ms = total_ms + whole * mult + ms_part * mult / 1000
+        } else {
+            total_ms = total_ms + s.to_i64(0) * mult
+        }
+    }
+    if total_ms > 0 {
+        let _ = time_sleep_ms(total_ms)
+    }
+    return 0
+}
+
+fn is_exec_file(cand: Str) -> i64 {
+    if fs_stat_is_file(cand) == 1 && fs_stat_mode(cand) & 73 != 0 {
+        return 1
+    }
+    if fs_stat_is_symlink(cand) == 1 {
+        let real = fs_realpath(cand)
+        if real.len() > 0 && fs_stat_is_file(real) == 1 && fs_stat_mode(real) & 73 != 0 {
+            return 1
+        }
+    }
+    return 0
+}
+
+pub fn tek_which(args: StrVec) -> i64 {
+    var all_mode = 0
+    let names = svec_new()
+    for a in args {
+        if a.eq("-a") == 1 {
+            all_mode = 1
+        } else {
+            let _ = names.push(a)
+        }
+    }
+    let path_env = env_get("PATH")
+    let n_dirs = path_env.split_count(":")
+    var rc = 0
+    for name in names {
+        var found = 0
+        if name.contains("/") == 1 {
+            if is_exec_file(name) == 1 {
+                let _ = stdout_write(f"{name}\n")
+                found = 1
+            }
+        } else {
+            var i = 0
+            while i < n_dirs {
+                let d = path_env.split_get(":", i)
+                if d.len() > 0 {
+                    let cand = path_join(d, name)
+                    if is_exec_file(cand) == 1 {
+                        let _ = stdout_write(f"{cand}\n")
+                        found = 1
+                        if all_mode == 0 {
+                            break
+                        }
+                    }
+                }
+                i = i + 1
+            }
+        }
+        if found == 0 {
+            rc = 1
+        }
+    }
+    let _ = stdout_flush()
+    return rc
+}
+
+pub fn tek_du(args: StrVec) -> i64 {
+    var summary = 0
+    var bytes_mode = 0
+    var human = 0
+    let paths = svec_new()
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 115 {
+                    summary = 1
+                } else if ch == 98 {
+                    bytes_mode = 1
+                } else if ch == 104 {
+                    human = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = paths.push(a)
+        }
+    }
+    if paths.len() == 0 {
+        let _ = paths.push(".")
+    }
+    for root in paths {
+        var tot = 0
+        if fs_stat_is_dir(root) == 1 {
+            let all = fs_walk(root)
+            for p in all {
+                let sz = fs_stat_size(p)
+                if sz > 0 {
+                    tot = tot + sz
+                }
+            }
+        } else {
+            tot = fs_stat_size(root)
+            if tot < 0 {
+                tot = 0
+            }
+        }
+        if human == 1 {
+            let hs = fmt_human_kib((tot + 1023) / 1024)
+            let _ = stdout_write(f"{hs}\t{root}\n")
+        } else if bytes_mode == 1 {
+            let _ = stdout_write(f"{tot}\t{root}\n")
+        } else {
+            let kb = (tot + 1023) / 1024
+            let _ = stdout_write(f"{kb}\t{root}\n")
+        }
+        let _ = summary
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+fn cp_recursive_depth(src: Str, dst: Str, recursive: i64, depth: i64) -> i64 {
+    if depth >= 256 {
+        let _ = eprint_str(f"cp: maximum recursion depth exceeded at '{src}'")
+        return 1
+    }
+    if fs_stat_is_dir(src) == 1 && fs_stat_is_symlink(src) == 0 {
+        if recursive == 0 {
+            let _ = eprint_str(f"cp: -r not specified; omitting directory '{src}'")
+            return 1
+        }
+        let _ = fs_mkdir_all(dst)
+        let entries = fs_readdir(src)
+        for name in entries {
+            let rc = cp_recursive_depth(path_join(src, name), path_join(dst, name), 1, depth + 1)
+            if rc != 0 {
+                return rc
+            }
+        }
+        return 0
+    }
+    if fs_copy(src, dst) == 0 {
+        let _ = eprint_str(f"cp: failed to copy '{src}' to '{dst}'")
+        return 1
+    }
+    return 0
+}
+
+fn cp_recursive_one(src: Str, dst: Str, recursive: i64) -> i64 {
+    return cp_recursive_depth(src, dst, recursive, 0)
+}
+
+pub fn tek_cp(args: StrVec) -> i64 {
+    var recursive = 0
+    let pos = svec_new()
+    for a in args {
+        if a.eq("-r") == 1 || a.eq("-R") == 1 || a.eq("-a") == 1 || a.eq("--recursive") == 1 || a.eq("--archive") == 1 {
+            recursive = 1
+        } else if a.starts_with("-") == 0 {
+            let _ = pos.push(a)
+        }
+    }
+    if pos.len() < 2 {
+        let _ = eprint_str("cp: missing file operand")
+        return 1
+    }
+    let dst = pos.get(pos.len() - 1)
+    let dst_is_dir = fs_stat_is_dir(dst)
+    var rc = 0
+    var i = 0
+    while i < pos.len() - 1 {
+        let src = pos.get(i)
+        var target = dst
+        if dst_is_dir == 1 {
+            target = path_join(dst, path_basename(src))
+        }
+        if cp_recursive_one(src, target, recursive) != 0 {
+            rc = 1
+        }
+        i = i + 1
+    }
+    return rc
+}

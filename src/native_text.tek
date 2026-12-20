@@ -1,0 +1,2628 @@
+//! Pure native `.tek` high-speed byte-level text & binary stream applets
+//! compiled to zero-lock inline C11 (`Buf` & `Arr`):
+//! `rev`, `tac`, `tr`, `isutf8`, `strings`, `nl`, `uniq`, `cut`, `head`, `tail`,
+//! `wc`, `paste`, `comm`, `split`, `shuf`, `column`, `envsubst`, `cmp`, `od`.
+pub fn tek_rev(args: StrVec) -> i64 {
+    let files = svec_new()
+    for a in args {
+        let _ = files.push(a)
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    var rc = 0
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"rev: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let n = buf_len(b)
+        let out = buf_new(262144)
+        var pos = 0
+        while pos < n {
+            let nl = buf_find_byte(b, 10, pos)
+            var end = n
+            if nl >= 0 {
+                end = nl
+            }
+            let llen = end - pos
+            let ostart = buf_len(out)
+            let _ = buf_push_buf(out, b, pos, llen)
+            let _ = buf_reverse_range(out, ostart, ostart + llen)
+            if nl >= 0 {
+                let _ = buf_push(out, 10)
+                pos = nl + 1
+            } else {
+                pos = n
+            }
+            if buf_len(out) >= 245760 {
+                let _ = buf_write_stdout(out)
+                let _ = buf_clear(out)
+            }
+        }
+        if buf_len(out) > 0 {
+            let _ = buf_write_stdout(out)
+        }
+        let _ = buf_free(out)
+        let _ = buf_free(b)
+    }
+    return rc
+}
+
+pub fn tek_tac(args: StrVec) -> i64 {
+    let files = svec_new()
+    for a in args {
+        let _ = files.push(a)
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    var rc = 0
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"tac: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let n = buf_len(b)
+        let out = buf_new(262144)
+        var end = n
+        while end > 0 {
+            var scan_end = end
+            if buf_get(b, end - 1) == 10 {
+                scan_end = end - 1
+            }
+            let prev_nl = buf_rfind_byte(b, 10, scan_end)
+            let start = prev_nl + 1
+            let _ = buf_push_buf(out, b, start, end - start)
+            if buf_len(out) >= 245760 {
+                let _ = buf_write_stdout(out)
+                let _ = buf_clear(out)
+            }
+            end = start
+        }
+        if buf_len(out) > 0 {
+            let _ = buf_write_stdout(out)
+        }
+        let _ = buf_free(out)
+        let _ = buf_free(b)
+    }
+    return rc
+}
+
+fn tr_expand_set(spec: Str) -> i64 {
+    let raw = buf_from_str(spec)
+    let n = buf_len(raw)
+    let out = buf_new(64)
+    var i = 0
+    while i < n {
+        let c = buf_get(raw, i)
+        if c == 91 && i + 2 < n && buf_get(raw, i + 1) == 58 {
+            let end_br = buf_find_byte(raw, 93, i + 2)
+            if end_br > i + 2 && buf_get(raw, end_br - 1) == 58 {
+                let cls = buf_to_str(raw, i + 2, end_br - i - 3)
+                if cls.eq("lower") == 1 {
+                    var k = 97
+                    while k <= 122 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                } else if cls.eq("upper") == 1 {
+                    var k = 65
+                    while k <= 90 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                } else if cls.eq("digit") == 1 {
+                    var k = 48
+                    while k <= 57 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                } else if cls.eq("alpha") == 1 {
+                    var k = 65
+                    while k <= 90 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                    k = 97
+                    while k <= 122 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                } else if cls.eq("alnum") == 1 {
+                    var k = 48
+                    while k <= 57 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                    k = 65
+                    while k <= 90 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                    k = 97
+                    while k <= 122 {
+                        let _ = buf_push(out, k)
+                        k = k + 1
+                    }
+                } else if cls.eq("space") == 1 {
+                    let _ = buf_push(out, 9)
+                    let _ = buf_push(out, 10)
+                    let _ = buf_push(out, 11)
+                    let _ = buf_push(out, 12)
+                    let _ = buf_push(out, 13)
+                    let _ = buf_push(out, 32)
+                } else if cls.eq("blank") == 1 {
+                    let _ = buf_push(out, 9)
+                    let _ = buf_push(out, 32)
+                }
+                i = end_br + 1
+                continue
+            }
+        }
+        var ch = c
+        if c == 92 && i + 1 < n {
+            let nxt = buf_get(raw, i + 1)
+            if nxt == 110 {
+                ch = 10
+            } else if nxt == 114 {
+                ch = 13
+            } else if nxt == 116 {
+                ch = 9
+            } else if nxt == 92 {
+                ch = 92
+            } else {
+                ch = nxt
+            }
+            i = i + 2
+        } else {
+            i = i + 1
+        }
+        if i + 1 < n && buf_get(raw, i) == 45 {
+            var hi = buf_get(raw, i + 1)
+            i = i + 2
+            var k = ch
+            while k <= hi {
+                let _ = buf_push(out, k)
+                k = k + 1
+            }
+        } else {
+            let _ = buf_push(out, ch)
+        }
+    }
+    let _ = buf_free(raw)
+    return out
+}
+
+pub fn tek_tr(args: StrVec) -> i64 {
+    var del_mode = 0
+    var sq_mode = 0
+    var comp_mode = 0
+    let sets = svec_new()
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 && sets.len() == 0 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 100 {
+                    del_mode = 1
+                } else if ch == 115 {
+                    sq_mode = 1
+                } else if ch == 99 || ch == 67 {
+                    comp_mode = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = sets.push(a)
+        }
+    }
+    if sets.len() == 0 {
+        let _ = eprint_str("tr: missing operand")
+        return 1
+    }
+    let s1 = tr_expand_set(sets.get(0))
+    let in_s1 = arr_new(256)
+    let _ = arr_resize(in_s1, 256)
+    var i = 0
+    while i < buf_len(s1) {
+        let _ = arr_set(in_s1, buf_get(s1, i), 1)
+        i = i + 1
+    }
+    if comp_mode == 1 {
+        i = 0
+        while i < 256 {
+            let _ = arr_set(in_s1, i, 1 - arr_get(in_s1, i))
+            i = i + 1
+        }
+    }
+    let inp = buf_read_file("-")
+    if inp == 0 {
+        let _ = arr_free(in_s1)
+        let _ = buf_free(s1)
+        return 1
+    }
+    let n = buf_len(inp)
+    if del_mode == 1 && sq_mode == 0 {
+        let out = buf_new(n + 16)
+        var p = 0
+        while p < n {
+            let b = buf_get(inp, p)
+            if arr_get(in_s1, b) == 0 {
+                let _ = buf_push(out, b)
+            }
+            p = p + 1
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = buf_free(inp)
+        let _ = arr_free(in_s1)
+        let _ = buf_free(s1)
+        return 0
+    }
+    let lut = arr_new(256)
+    let _ = arr_resize(lut, 256)
+    i = 0
+    while i < 256 {
+        let _ = arr_set(lut, i, i)
+        i = i + 1
+    }
+    let sq_set = arr_new(256)
+    let _ = arr_resize(sq_set, 256)
+    if del_mode == 0 && sets.len() >= 2 {
+        let s2 = tr_expand_set(sets.get(1))
+        let n2 = buf_len(s2)
+        if n2 > 0 {
+            if comp_mode == 1 {
+                let last2 = buf_get(s2, n2 - 1)
+                i = 0
+                while i < 256 {
+                    if arr_get(in_s1, i) == 1 {
+                        let _ = arr_set(lut, i, last2)
+                    }
+                    i = i + 1
+                }
+            } else {
+                i = 0
+                while i < buf_len(s1) {
+                    var idx2 = i
+                    if idx2 >= n2 {
+                        idx2 = n2 - 1
+                    }
+                    let _ = arr_set(lut, buf_get(s1, i), buf_get(s2, idx2))
+                    i = i + 1
+                }
+            }
+            if sq_mode == 1 {
+                i = 0
+                while i < n2 {
+                    let _ = arr_set(sq_set, buf_get(s2, i), 1)
+                    i = i + 1
+                }
+            }
+        }
+        let _ = buf_free(s2)
+    } else if sq_mode == 1 {
+        if del_mode == 1 && sets.len() >= 2 {
+            let s2 = tr_expand_set(sets.get(1))
+            i = 0
+            while i < buf_len(s2) {
+                let _ = arr_set(sq_set, buf_get(s2, i), 1)
+                i = i + 1
+            }
+            let _ = buf_free(s2)
+        } else {
+            i = 0
+            while i < 256 {
+                let _ = arr_set(sq_set, i, arr_get(in_s1, i))
+                i = i + 1
+            }
+        }
+    }
+    if del_mode == 0 && sq_mode == 0 {
+        let lut_b = buf_new(256)
+        let _ = buf_resize(lut_b, 256)
+        var li = 0
+        while li < 256 {
+            let _ = buf_set(lut_b, li, arr_get(lut, li))
+            li = li + 1
+        }
+        let chunk_sz = 262144
+        let out = buf_new(chunk_sz)
+        var p = 0
+        while p < n {
+            var take = n - p
+            if take > chunk_sz {
+                take = chunk_sz
+            }
+            let _ = buf_resize(out, take)
+            var k = 0
+            let k4 = take - (take & 3)
+            while k < k4 {
+                let w = buf_read_u32_le(inp, p + k)
+                let b0 = buf_get(lut_b, w & 255)
+                let b1 = buf_get(lut_b, ushr(w, 8) & 255)
+                let b2 = buf_get(lut_b, ushr(w, 16) & 255)
+                let b3 = buf_get(lut_b, ushr(w, 24) & 255)
+                let _ = buf_write_u32_le(out, k, b0 | b1 << 8 | b2 << 16 | b3 << 24)
+                k = k + 4
+            }
+            while k < take {
+                let _ = buf_set(out, k, buf_get(lut_b, buf_get(inp, p + k)))
+                k = k + 1
+            }
+            let _ = buf_write_stdout(out)
+            p = p + take
+        }
+        let _ = buf_free(out)
+        let _ = buf_free(lut_b)
+    } else {
+        let out = buf_new(n + 16)
+        var prev = -1
+        var p = 0
+        while p < n {
+            var b = buf_get(inp, p)
+            if del_mode == 1 && arr_get(in_s1, b) == 1 {
+                p = p + 1
+                continue
+            }
+            if del_mode == 0 {
+                b = arr_get(lut, b)
+            }
+            if sq_mode == 1 && b == prev && arr_get(sq_set, b) == 1 {
+                p = p + 1
+                continue
+            }
+            let _ = buf_push(out, b)
+            prev = b
+            p = p + 1
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+    }
+    let _ = buf_free(inp)
+    let _ = arr_free(lut)
+    let _ = arr_free(sq_set)
+    let _ = arr_free(in_s1)
+    let _ = buf_free(s1)
+    return 0
+}
+
+fn validate_utf8_buf(b: i64) -> i64 {
+    let n = buf_len(b)
+    let hi_mask = 2155905152 << 32 | 2155905152
+    var i = 0
+    while i < n {
+        while i + 8 <= n && buf_read_u64_le(b, i) & hi_mask == 0 {
+            i = i + 8
+        }
+        if i >= n {
+            break
+        }
+        let c0 = buf_get(b, i)
+        if c0 < 128 {
+            i = i + 1
+        } else if c0 >= 194 && c0 <= 223 {
+            if i + 1 >= n {
+                return i + 1
+            }
+            let c1 = buf_get(b, i + 1)
+            if c1 & 192 != 128 {
+                return i + 1
+            }
+            i = i + 2
+        } else if c0 >= 224 && c0 <= 239 {
+            if i + 2 >= n {
+                return i + 1
+            }
+            let c1 = buf_get(b, i + 1)
+            let c2 = buf_get(b, i + 2)
+            if c1 & 192 != 128 || c2 & 192 != 128 {
+                return i + 1
+            }
+            if c0 == 224 && c1 < 160 {
+                return i + 1
+            }
+            if c0 == 237 && c1 >= 160 {
+                return i + 1
+            }
+            i = i + 3
+        } else if c0 >= 240 && c0 <= 244 {
+            if i + 3 >= n {
+                return i + 1
+            }
+            let c1 = buf_get(b, i + 1)
+            let c2 = buf_get(b, i + 2)
+            let c3 = buf_get(b, i + 3)
+            if c1 & 192 != 128 || c2 & 192 != 128 || c3 & 192 != 128 {
+                return i + 1
+            }
+            if c0 == 240 && c1 < 144 {
+                return i + 1
+            }
+            if c0 == 244 && c1 >= 144 {
+                return i + 1
+            }
+            i = i + 4
+        } else {
+            return i + 1
+        }
+    }
+    return 0
+}
+
+pub fn tek_isutf8(args: StrVec) -> i64 {
+    var quiet = 0
+    var list_only = 0
+    let files = svec_new()
+    for a in args {
+        if a.eq("-q") == 1 || a.eq("--quiet") == 1 {
+            quiet = 1
+        } else if a.eq("-l") == 1 || a.eq("--list") == 1 {
+            list_only = 1
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    var rc = 0
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            if quiet == 0 {
+                let _ = eprint_str(f"isutf8: {f}: No such file or directory")
+            }
+            rc = 1
+            continue
+        }
+        let res = validate_utf8_buf(b)
+        let _ = buf_free(b)
+        if res > 0 {
+            rc = 1
+            if list_only == 1 {
+                let _ = stdout_write(f"{f}\n")
+            } else if quiet == 0 {
+                let off = res - 1
+                let _ = stdout_write(f"{f}: invalid UTF-8 at byte offset {off}\n")
+            }
+        }
+    }
+    let _ = stdout_flush()
+    return rc
+}
+
+fn push_radix_offset(out: i64, off: i64, radix: i64) -> i64 {
+    if radix == 10 {
+        let _ = buf_push_i64(out, off)
+        let _ = buf_push(out, 32)
+        return 0
+    }
+    let tmp = buf_new(32)
+    let hex_chars = buf_from_str("0123456789abcdef")
+    var v = off
+    if v == 0 {
+        let _ = buf_push(tmp, 48)
+    } else {
+        while v > 0 {
+            let _ = buf_push(tmp, buf_get(hex_chars, v % radix))
+            v = v / radix
+        }
+    }
+    let _ = buf_reverse_range(tmp, 0, buf_len(tmp))
+    let _ = buf_push_buf(out, tmp, 0, buf_len(tmp))
+    let _ = buf_push(out, 32)
+    let _ = buf_free(tmp)
+    let _ = buf_free(hex_chars)
+    return 0
+}
+
+pub fn tek_strings(args: StrVec) -> i64 {
+    var min_len = 4
+    var radix = 0
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-n") == 1 && i + 1 < args.len() {
+            i = i + 1
+            min_len = args.get(i).to_i64(4)
+            if min_len < 1 {
+                min_len = 1
+            }
+        } else if a.starts_with("-n") == 1 {
+            min_len = a.slice(2, a.len()).to_i64(4)
+        } else if a.eq("-t") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let r = args.get(i)
+            if r.eq("o") == 1 {
+                radix = 8
+            } else if r.eq("d") == 1 {
+                radix = 10
+            } else if r.eq("x") == 1 {
+                radix = 16
+            }
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    var rc = 0
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"strings: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let n = buf_len(b)
+        let pr_lut = buf_new(256)
+        let _ = buf_resize(pr_lut, 256)
+        let _ = buf_set(pr_lut, 9, 1)
+        var pi = 32
+        while pi <= 126 {
+            let _ = buf_set(pr_lut, pi, 1)
+            pi = pi + 1
+        }
+        let out = buf_new(262144)
+        var p = 0
+        while p + min_len <= n {
+            if buf_get(pr_lut, buf_get(b, p + min_len - 1)) == 0 {
+                p = p + min_len
+                continue
+            }
+            var q = p + min_len - 2
+            var bad = -1
+            while q >= p {
+                if buf_get(pr_lut, buf_get(b, q)) == 0 {
+                    bad = q
+                    break
+                }
+                q = q - 1
+            }
+            if bad >= 0 {
+                p = bad + 1
+                continue
+            }
+            var end = p + min_len
+            while end < n && buf_get(pr_lut, buf_get(b, end)) == 1 {
+                end = end + 1
+            }
+            if radix > 0 {
+                let _ = push_radix_offset(out, p, radix)
+            }
+            let _ = buf_push_buf(out, b, p, end - p)
+            let _ = buf_push(out, 10)
+            if buf_len(out) >= 245760 {
+                let _ = buf_write_stdout(out)
+                let _ = buf_clear(out)
+            }
+            p = end + 1
+        }
+        if buf_len(out) > 0 {
+            let _ = buf_write_stdout(out)
+        }
+        let _ = buf_free(pr_lut)
+        let _ = buf_free(out)
+        let _ = buf_free(b)
+    }
+    return rc
+}
+
+fn push_padded_i64(out: i64, val: i64, width: i64) -> i64 {
+    let tmp = buf_new(24)
+    let _ = buf_push_i64(tmp, val)
+    let len = buf_len(tmp)
+    var pad = width - len
+    while pad > 0 {
+        let _ = buf_push(out, 32)
+        pad = pad - 1
+    }
+    let _ = buf_push_buf(out, tmp, 0, len)
+    let _ = buf_free(tmp)
+    return 0
+}
+
+pub fn tek_wc(args: StrVec) -> i64 {
+    var want_l = 0
+    var want_w = 0
+    var want_c = 0
+    var want_max = 0
+    let files = svec_new()
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 && a.eq("--") == 0 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 108 {
+                    want_l = 1
+                } else if ch == 119 {
+                    want_w = 1
+                } else if ch == 99 || ch == 109 {
+                    want_c = 1
+                } else if ch == 76 {
+                    want_max = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if want_l == 0 && want_w == 0 && want_c == 0 && want_max == 0 {
+        want_l = 1
+        want_w = 1
+        want_c = 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let out = buf_new(256)
+    var tot_l = 0
+    var tot_w = 0
+    var tot_c = 0
+    var tot_m = 0
+    var rc = 0
+    let num_cols = want_l + want_w + want_c + want_max
+    for f in files {
+        var lines = 0
+        var words = 0
+        var bytes = 0
+        var max_l = 0
+        if want_c == 1 && want_l == 0 && want_w == 0 && want_max == 0 && f.eq("-") == 0 && fs_stat_is_file(f) == 1 {
+            bytes = fs_stat_size(f)
+        } else {
+            let b = buf_read_file(f)
+            if b == 0 {
+                let _ = eprint_str(f"wc: {f}: No such file or directory")
+                rc = 1
+                continue
+            }
+            bytes = buf_len(b)
+            if want_w == 0 && want_max == 0 {
+                lines = buf_count_byte(b, 10)
+            } else if want_max == 0 {
+                let ws = buf_new(256)
+                let _ = buf_resize(ws, 256)
+                let _ = buf_set(ws, 9, 1)
+                let _ = buf_set(ws, 10, 1)
+                let _ = buf_set(ws, 11, 1)
+                let _ = buf_set(ws, 12, 1)
+                let _ = buf_set(ws, 13, 1)
+                let _ = buf_set(ws, 32, 1)
+                if want_l == 1 {
+                    lines = buf_count_byte(b, 10)
+                }
+                var in_w = 0
+                var i = 0
+                let n4 = bytes - (bytes & 3)
+                while i < n4 {
+                    let w = buf_read_u32_le(b, i)
+                    let nw0 = buf_get(ws, w & 255) ^ 1
+                    words = words + (nw0 & (in_w ^ 1))
+                    in_w = nw0
+                    let nw1 = buf_get(ws, ushr(w, 8) & 255) ^ 1
+                    words = words + (nw1 & (in_w ^ 1))
+                    in_w = nw1
+                    let nw2 = buf_get(ws, ushr(w, 16) & 255) ^ 1
+                    words = words + (nw2 & (in_w ^ 1))
+                    in_w = nw2
+                    let nw3 = buf_get(ws, ushr(w, 24) & 255) ^ 1
+                    words = words + (nw3 & (in_w ^ 1))
+                    in_w = nw3
+                    i = i + 4
+                }
+                while i < bytes {
+                    let nw = buf_get(ws, buf_get(b, i)) ^ 1
+                    words = words + (nw & (in_w ^ 1))
+                    in_w = nw
+                    i = i + 1
+                }
+                let _ = buf_free(ws)
+            } else {
+                var in_word = 0
+                var cur_l = 0
+                var i = 0
+                while i < bytes {
+                    let c = buf_get(b, i)
+                    if c == 10 {
+                        lines = lines + 1
+                        if cur_l > max_l {
+                            max_l = cur_l
+                        }
+                        cur_l = 0
+                        in_word = 0
+                    } else if c == 32 || c == 9 || c == 13 || c == 11 || c == 12 {
+                        cur_l = cur_l + 1
+                        in_word = 0
+                    } else {
+                        cur_l = cur_l + 1
+                        if in_word == 0 {
+                            words = words + 1
+                            in_word = 1
+                        }
+                    }
+                    i = i + 1
+                }
+                if cur_l > max_l {
+                    max_l = cur_l
+                }
+            }
+            let _ = buf_free(b)
+        }
+        tot_l = tot_l + lines
+        tot_w = tot_w + words
+        tot_c = tot_c + bytes
+        if max_l > tot_m {
+            tot_m = max_l
+        }
+        var first = 1
+        if want_l == 1 {
+            if num_cols == 1 && files.len() == 1 {
+                let _ = buf_push_i64(out, lines)
+            } else {
+                let _ = push_padded_i64(out, lines, 7)
+            }
+            first = 0
+        }
+        if want_w == 1 {
+            if first == 0 {
+                let _ = buf_push(out, 32)
+            }
+            if num_cols == 1 && files.len() == 1 {
+                let _ = buf_push_i64(out, words)
+            } else {
+                let _ = push_padded_i64(out, words, 7)
+            }
+            first = 0
+        }
+        if want_c == 1 {
+            if first == 0 {
+                let _ = buf_push(out, 32)
+            }
+            if num_cols == 1 && files.len() == 1 {
+                let _ = buf_push_i64(out, bytes)
+            } else {
+                let _ = push_padded_i64(out, bytes, 7)
+            }
+            first = 0
+        }
+        if want_max == 1 {
+            if first == 0 {
+                let _ = buf_push(out, 32)
+            }
+            let _ = push_padded_i64(out, max_l, 7)
+        }
+        if f.eq("-") == 0 {
+            let _ = buf_push(out, 32)
+            let _ = buf_push_str(out, f)
+        }
+        let _ = buf_push(out, 10)
+    }
+    if files.len() > 1 {
+        var first = 1
+        if want_l == 1 {
+            let _ = push_padded_i64(out, tot_l, 7)
+            first = 0
+        }
+        if want_w == 1 {
+            if first == 0 {
+                let _ = buf_push(out, 32)
+            }
+            let _ = push_padded_i64(out, tot_w, 7)
+            first = 0
+        }
+        if want_c == 1 {
+            if first == 0 {
+                let _ = buf_push(out, 32)
+            }
+            let _ = push_padded_i64(out, tot_c, 7)
+            first = 0
+        }
+        if want_max == 1 {
+            if first == 0 {
+                let _ = buf_push(out, 32)
+            }
+            let _ = push_padded_i64(out, tot_m, 7)
+        }
+        let _ = buf_push_str(out, " total\n")
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    return rc
+}
+
+pub fn tek_head(args: StrVec) -> i64 {
+    var mode_bytes = 0
+    var count = 10
+    var quiet = 0
+    var verbose = 0
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-n") == 1 && i + 1 < args.len() {
+            i = i + 1
+            count = args.get(i).to_i64(10)
+            mode_bytes = 0
+        } else if a.starts_with("-n") == 1 {
+            count = a.slice(2, a.len()).to_i64(10)
+            mode_bytes = 0
+        } else if a.eq("-c") == 1 && i + 1 < args.len() {
+            i = i + 1
+            count = args.get(i).to_i64(10)
+            mode_bytes = 1
+        } else if a.starts_with("-c") == 1 {
+            count = a.slice(2, a.len()).to_i64(10)
+            mode_bytes = 1
+        } else if a.eq("-q") == 1 || a.eq("--quiet") == 1 {
+            quiet = 1
+        } else if a.eq("-v") == 1 || a.eq("--verbose") == 1 {
+            verbose = 1
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let show_hdr = (verbose == 1 || files.len() > 1) && quiet == 0
+    var rc = 0
+    var fi = 0
+    while fi < files.len() {
+        let f = files.get(fi)
+        let is_stream = f.eq("-") == 1 || fs_stat_is_file(f) == 0
+        if is_stream && count >= 0 {
+            let r = io_open_read(f)
+            if r < 0 {
+                let _ = eprint_str(f"head: {f}: No such file or directory")
+                rc = 1
+                fi = fi + 1
+                continue
+            }
+            if show_hdr {
+                if fi > 0 {
+                    let _ = stdout_write("\n")
+                }
+                let _ = stdout_write(f"==> {f} <==\n")
+            }
+            if mode_bytes == 1 {
+                var rem = count
+                while rem > 0 && io_eof(r) == 0 {
+                    var ask = rem
+                    if ask > 65536 {
+                        ask = 65536
+                    }
+                    let chunk = io_read_chunk(r, ask)
+                    let cl = chunk.len()
+                    if cl == 0 {
+                        break
+                    }
+                    let _ = io_write_stdout_bytes(chunk)
+                    rem = rem - cl
+                }
+            } else {
+                var seen = 0
+                while seen < count && io_eof(r) == 0 {
+                    let line = io_read_line(r)
+                    if io_eof(r) == 1 && line.len() == 0 {
+                        break
+                    }
+                    let _ = stdout_write(f"{line}\n")
+                    seen = seen + 1
+                }
+            }
+            let _ = stdout_flush()
+            let _ = io_close(r)
+            fi = fi + 1
+            continue
+        }
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"head: {f}: No such file or directory")
+            rc = 1
+            fi = fi + 1
+            continue
+        }
+        let n = buf_len(b)
+        let out = buf_new(4096)
+        if show_hdr {
+            if fi > 0 {
+                let _ = buf_push(out, 10)
+            }
+            let _ = buf_push_str(out, f"==> {f} <==\n")
+        }
+        if mode_bytes == 1 {
+            var take = count
+            if take < 0 {
+                take = n + count
+            }
+            if take > n {
+                take = n
+            }
+            if take > 0 {
+                let _ = buf_push_buf(out, b, 0, take)
+            }
+        } else {
+            var pos = 0
+            var seen = 0
+            while pos < n && seen < count {
+                let nl = buf_find_byte(b, 10, pos)
+                if nl < 0 {
+                    pos = n
+                    seen = seen + 1
+                    break
+                }
+                pos = nl + 1
+                seen = seen + 1
+            }
+            if pos > 0 {
+                let _ = buf_push_buf(out, b, 0, pos)
+            }
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = buf_free(b)
+        fi = fi + 1
+    }
+    return rc
+}
+
+pub fn tek_tail_static(args: StrVec) -> i64 {
+    var mode_bytes = 0
+    var count = 10
+    var from_start = 0
+    var quiet = 0
+    var verbose = 0
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-n") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let s = args.get(i)
+            if s.starts_with("+") == 1 {
+                from_start = 1
+                count = s.slice(1, s.len()).to_i64(1)
+            } else {
+                count = s.to_i64(10)
+            }
+            mode_bytes = 0
+        } else if a.starts_with("-n") == 1 {
+            let s = a.slice(2, a.len())
+            if s.starts_with("+") == 1 {
+                from_start = 1
+                count = s.slice(1, s.len()).to_i64(1)
+            } else {
+                count = s.to_i64(10)
+            }
+            mode_bytes = 0
+        } else if a.eq("-c") == 1 && i + 1 < args.len() {
+            i = i + 1
+            count = args.get(i).to_i64(10)
+            mode_bytes = 1
+        } else if a.starts_with("-c") == 1 {
+            count = a.slice(2, a.len()).to_i64(10)
+            mode_bytes = 1
+        } else if a.eq("-q") == 1 || a.eq("--quiet") == 1 {
+            quiet = 1
+        } else if a.eq("-v") == 1 || a.eq("--verbose") == 1 {
+            verbose = 1
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let show_hdr = (verbose == 1 || files.len() > 1) && quiet == 0
+    var rc = 0
+    var fi = 0
+    while fi < files.len() {
+        let f = files.get(fi)
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"tail: {f}: No such file or directory")
+            rc = 1
+            fi = fi + 1
+            continue
+        }
+        let n = buf_len(b)
+        let out = buf_new(4096)
+        if show_hdr {
+            if fi > 0 {
+                let _ = buf_push(out, 10)
+            }
+            let _ = buf_push_str(out, f"==> {f} <==\n")
+        }
+        if mode_bytes == 1 {
+            var start = n - count
+            if start < 0 {
+                start = 0
+            }
+            let _ = buf_push_buf(out, b, start, n - start)
+        } else if from_start == 1 {
+            var skip = count - 1
+            var pos = 0
+            while skip > 0 && pos < n {
+                let nl = buf_find_byte(b, 10, pos)
+                if nl < 0 {
+                    pos = n
+                    break
+                }
+                pos = nl + 1
+                skip = skip - 1
+            }
+            let _ = buf_push_buf(out, b, pos, n - pos)
+        } else {
+            if count > 0 && n > 0 {
+                var end = n
+                if buf_get(b, n - 1) == 10 {
+                    end = n - 1
+                }
+                var rem = count
+                var start = 0
+                while rem > 0 {
+                    let prev = buf_rfind_byte(b, 10, end)
+                    if prev < 0 {
+                        start = 0
+                        break
+                    }
+                    rem = rem - 1
+                    if rem == 0 {
+                        start = prev + 1
+                        break
+                    }
+                    end = prev
+                }
+                let _ = buf_push_buf(out, b, start, n - start)
+            }
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = buf_free(b)
+        fi = fi + 1
+    }
+    return rc
+}
+
+pub fn tek_nl(args: StrVec) -> i64 {
+    var body_all = 0
+    var sep = "\t"
+    var width = 6
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-b") == 1 && i + 1 < args.len() {
+            i = i + 1
+            if args.get(i).eq("a") == 1 {
+                body_all = 1
+            }
+        } else if a.eq("-s") == 1 && i + 1 < args.len() {
+            i = i + 1
+            sep = args.get(i)
+        } else if a.eq("-w") == 1 && i + 1 < args.len() {
+            i = i + 1
+            width = args.get(i).to_i64(6)
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    var line_no = 1
+    var rc = 0
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"nl: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let n = buf_len(b)
+        let out = buf_new(n + n / 4 + 64)
+        var pos = 0
+        while pos < n {
+            let nl = buf_find_byte(b, 10, pos)
+            var end = n
+            if nl >= 0 {
+                end = nl
+            }
+            let llen = end - pos
+            if body_all == 1 || llen > 0 {
+                let _ = push_padded_i64(out, line_no, width)
+                let _ = buf_push_str(out, sep)
+                line_no = line_no + 1
+            } else {
+                var k = 0
+                while k < width {
+                    let _ = buf_push(out, 32)
+                    k = k + 1
+                }
+                let _ = buf_push_str(out, sep)
+            }
+            let _ = buf_push_buf(out, b, pos, llen)
+            let _ = buf_push(out, 10)
+            if nl >= 0 {
+                pos = nl + 1
+            } else {
+                pos = n
+            }
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = buf_free(b)
+    }
+    return rc
+}
+
+fn lines_equal_ci(b: i64, s1: i64, l1: i64, s2: i64, l2: i64, ci: i64) -> i64 {
+    if l1 != l2 {
+        return 0
+    }
+    if ci == 0 {
+        if buf_cmp(b, s1, b, s2, l1) == 0 {
+            return 1
+        }
+        return 0
+    }
+    var i = 0
+    while i < l1 {
+        var a = buf_get(b, s1 + i)
+        var c = buf_get(b, s2 + i)
+        if a >= 65 && a <= 90 {
+            a = a + 32
+        }
+        if c >= 65 && c <= 90 {
+            c = c + 32
+        }
+        if a != c {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+pub fn tek_uniq(args: StrVec) -> i64 {
+    var count_mode = 0
+    var dup_only = 0
+    var uniq_only = 0
+    var ci = 0
+    let files = svec_new()
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 99 {
+                    count_mode = 1
+                } else if ch == 100 {
+                    dup_only = 1
+                } else if ch == 117 {
+                    uniq_only = 1
+                } else if ch == 105 {
+                    ci = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    var in_path = "-"
+    if files.len() > 0 {
+        in_path = files.get(0)
+    }
+    let b = buf_read_file(in_path)
+    if b == 0 {
+        let _ = eprint_str(f"uniq: {in_path}: No such file or directory")
+        return 1
+    }
+    let n = buf_len(b)
+    let out = buf_new(n + 64)
+    var prev_s = -1
+    var prev_l = 0
+    var run_cnt = 0
+    var pos = 0
+    while pos < n {
+        let nl = buf_find_byte(b, 10, pos)
+        var end = n
+        if nl >= 0 {
+            end = nl
+        }
+        let llen = end - pos
+        if prev_s < 0 {
+            prev_s = pos
+            prev_l = llen
+            run_cnt = 1
+        } else if lines_equal_ci(b, prev_s, prev_l, pos, llen, ci) == 1 {
+            run_cnt = run_cnt + 1
+        } else {
+            let emit = dup_only == 0 && uniq_only == 0 || dup_only == 1 && run_cnt > 1 || uniq_only == 1 && run_cnt == 1
+            if emit {
+                if count_mode == 1 {
+                    let _ = push_padded_i64(out, run_cnt, 7)
+                    let _ = buf_push(out, 32)
+                }
+                let _ = buf_push_buf(out, b, prev_s, prev_l)
+                let _ = buf_push(out, 10)
+            }
+            prev_s = pos
+            prev_l = llen
+            run_cnt = 1
+        }
+        if nl >= 0 {
+            pos = nl + 1
+        } else {
+            pos = n
+        }
+    }
+    if prev_s >= 0 {
+        let emit = dup_only == 0 && uniq_only == 0 || dup_only == 1 && run_cnt > 1 || uniq_only == 1 && run_cnt == 1
+        if emit {
+            if count_mode == 1 {
+                let _ = push_padded_i64(out, run_cnt, 7)
+                let _ = buf_push(out, 32)
+            }
+            let _ = buf_push_buf(out, b, prev_s, prev_l)
+            let _ = buf_push(out, 10)
+        }
+    }
+    if files.len() >= 2 {
+        let _ = buf_write_file(files.get(1), out)
+    } else {
+        let _ = buf_write_stdout(out)
+    }
+    let _ = buf_free(out)
+    let _ = buf_free(b)
+    return 0
+}
+
+fn parse_range_pairs(spec: Str) -> i64 {
+    let pairs = arr_new(16)
+    let cnt = spec.split_count(",")
+    var i = 0
+    while i < cnt {
+        let part = spec.split_get(",", i).trim()
+        let dash = part.index_of("-")
+        if dash < 0 {
+            let v = part.to_i64(1)
+            let _ = arr_push(pairs, v)
+            let _ = arr_push(pairs, v)
+        } else {
+            var lo = 1
+            var hi = 999999999
+            if dash > 0 {
+                lo = part.slice(0, dash).to_i64(1)
+            }
+            if dash + 1 < part.len() {
+                hi = part.slice(dash + 1, part.len()).to_i64(999999999)
+            }
+            let _ = arr_push(pairs, lo)
+            let _ = arr_push(pairs, hi)
+        }
+        i = i + 1
+    }
+    return pairs
+}
+
+fn idx_in_pairs(idx1: i64, pairs: i64) -> i64 {
+    let n = arr_len(pairs)
+    var i = 0
+    while i < n {
+        if idx1 >= arr_get(pairs, i) && idx1 <= arr_get(pairs, i + 1) {
+            return 1
+        }
+        i = i + 2
+    }
+    return 0
+}
+
+pub fn tek_cut(args: StrVec) -> i64 {
+    var delim = 9
+    var field_spec = ""
+    var char_spec = ""
+    var only_delim = 0
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-d") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let ds = args.get(i)
+            if ds.len() > 0 {
+                delim = ds.byte_at(0)
+            }
+        } else if a.starts_with("-d") == 1 && a.len() > 2 {
+            delim = a.byte_at(2)
+        } else if a.eq("-f") == 1 && i + 1 < args.len() {
+            i = i + 1
+            field_spec = args.get(i)
+        } else if a.starts_with("-f") == 1 && a.len() > 2 {
+            field_spec = a.slice(2, a.len())
+        } else if (a.eq("-c") == 1 || a.eq("-b") == 1) && i + 1 < args.len() {
+            i = i + 1
+            char_spec = args.get(i)
+        } else if (a.starts_with("-c") == 1 || a.starts_with("-b") == 1) && a.len() > 2 {
+            char_spec = a.slice(2, a.len())
+        } else if a.eq("-s") == 1 {
+            only_delim = 1
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let is_chars = char_spec.len() > 0
+    var spec = field_spec
+    if is_chars {
+        spec = char_spec
+    }
+    if spec.len() == 0 {
+        let _ = eprint_str("cut: must specify -f or -c")
+        return 1
+    }
+    let pairs = parse_range_pairs(spec)
+    var max_f = 0
+    var pi = 1
+    while pi < arr_len(pairs) {
+        let hi = arr_get(pairs, pi)
+        if hi > max_f {
+            max_f = hi
+        }
+        pi = pi + 2
+    }
+    var rc = 0
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"cut: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let n = buf_len(b)
+        let out = buf_new(262144)
+        var pos = 0
+        while pos < n {
+            let nl = buf_find_byte(b, 10, pos)
+            var end = n
+            if nl >= 0 {
+                end = nl
+            }
+            if is_chars {
+                var k = 0
+                let llen = end - pos
+                while k < llen {
+                    if idx_in_pairs(k + 1, pairs) == 1 {
+                        let _ = buf_push(out, buf_get(b, pos + k))
+                    }
+                    k = k + 1
+                }
+                let _ = buf_push(out, 10)
+            } else {
+                let first_d = buf_find_byte(b, delim, pos)
+                if first_d < 0 || first_d >= end {
+                    if only_delim == 0 {
+                        let _ = buf_push_buf(out, b, pos, end - pos)
+                        let _ = buf_push(out, 10)
+                    }
+                } else {
+                    var fidx = 1
+                    var fp = pos
+                    var emitted = 0
+                    while fidx <= max_f {
+                        var nd = first_d
+                        if fidx > 1 {
+                            nd = buf_find_byte(b, delim, fp)
+                        }
+                        var fend = end
+                        var has_more = 0
+                        if nd >= 0 && nd < end {
+                            fend = nd
+                            has_more = 1
+                        }
+                        if idx_in_pairs(fidx, pairs) == 1 {
+                            if emitted > 0 {
+                                let _ = buf_push(out, delim)
+                            }
+                            let _ = buf_push_buf(out, b, fp, fend - fp)
+                            emitted = emitted + 1
+                        }
+                        if has_more == 0 {
+                            break
+                        }
+                        fp = nd + 1
+                        fidx = fidx + 1
+                    }
+                    let _ = buf_push(out, 10)
+                }
+            }
+            if buf_len(out) >= 245760 {
+                let _ = buf_write_stdout(out)
+                let _ = buf_clear(out)
+            }
+            if nl >= 0 {
+                pos = nl + 1
+            } else {
+                pos = n
+            }
+        }
+        if buf_len(out) > 0 {
+            let _ = buf_write_stdout(out)
+        }
+        let _ = buf_free(out)
+        let _ = buf_free(b)
+    }
+    let _ = arr_free(pairs)
+    return rc
+}
+
+pub fn tek_paste(args: StrVec) -> i64 {
+    var delims = "\t"
+    var serial = 0
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-d") == 1 && i + 1 < args.len() {
+            i = i + 1
+            delims = args.get(i)
+        } else if a.starts_with("-d") == 1 && a.len() > 2 {
+            delims = a.slice(2, a.len())
+        } else if a.eq("-s") == 1 {
+            serial = 1
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let dbuf = buf_from_str(delims)
+    let dlen = buf_len(dbuf)
+    let out = buf_new(4096)
+    if serial == 1 {
+        for f in files {
+            let b = buf_read_file(f)
+            if b == 0 {
+                let _ = eprint_str(f"paste: {f}: No such file or directory")
+                let _ = buf_free(dbuf)
+                let _ = buf_free(out)
+                return 1
+            }
+            let n = buf_len(b)
+            var pos = 0
+            var idx = 0
+            while pos < n {
+                let nl = buf_find_byte(b, 10, pos)
+                var end = n
+                if nl >= 0 {
+                    end = nl
+                }
+                if idx > 0 && dlen > 0 {
+                    let _ = buf_push(out, buf_get(dbuf, (idx - 1) % dlen))
+                }
+                let _ = buf_push_buf(out, b, pos, end - pos)
+                idx = idx + 1
+                if nl >= 0 {
+                    pos = nl + 1
+                } else {
+                    pos = n
+                }
+            }
+            let _ = buf_push(out, 10)
+            let _ = buf_free(b)
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = buf_free(dbuf)
+        return 0
+    }
+    let nf = files.len()
+    let bufs = arr_new(nf)
+    let curs = arr_new(nf)
+    var fi = 0
+    while fi < nf {
+        let b = buf_read_file(files.get(fi))
+        if b == 0 {
+            let _ = eprint_str(f"paste: {files.get(fi)}: No such file or directory")
+            return 1
+        }
+        let _ = arr_push(bufs, b)
+        let _ = arr_push(curs, 0)
+        fi = fi + 1
+    }
+    while true {
+        var any = 0
+        fi = 0
+        while fi < nf {
+            if arr_get(curs, fi) < buf_len(arr_get(bufs, fi)) {
+                any = 1
+                break
+            }
+            fi = fi + 1
+        }
+        if any == 0 {
+            break
+        }
+        fi = 0
+        while fi < nf {
+            if fi > 0 && dlen > 0 {
+                let _ = buf_push(out, buf_get(dbuf, (fi - 1) % dlen))
+            }
+            let b = arr_get(bufs, fi)
+            let p = arr_get(curs, fi)
+            let bn = buf_len(b)
+            if p < bn {
+                let nl = buf_find_byte(b, 10, p)
+                var end = bn
+                if nl >= 0 {
+                    end = nl
+                }
+                let _ = buf_push_buf(out, b, p, end - p)
+                if nl >= 0 {
+                    let _ = arr_set(curs, fi, nl + 1)
+                } else {
+                    let _ = arr_set(curs, fi, bn)
+                }
+            }
+            fi = fi + 1
+        }
+        let _ = buf_push(out, 10)
+    }
+    let _ = buf_write_stdout(out)
+    fi = 0
+    while fi < nf {
+        let _ = buf_free(arr_get(bufs, fi))
+        fi = fi + 1
+    }
+    let _ = arr_free(bufs)
+    let _ = arr_free(curs)
+    let _ = buf_free(out)
+    let _ = buf_free(dbuf)
+    return 0
+}
+
+fn cmp_buf_lines(b1: i64, s1: i64, l1: i64, b2: i64, s2: i64, l2: i64) -> i64 {
+    var m = l1
+    if l2 < m {
+        m = l2
+    }
+    let c = buf_cmp(b1, s1, b2, s2, m)
+    if c != 0 {
+        return c
+    }
+    if l1 < l2 {
+        return -1
+    }
+    if l1 > l2 {
+        return 1
+    }
+    return 0
+}
+
+pub fn tek_comm(args: StrVec) -> i64 {
+    var s1 = 0
+    var s2 = 0
+    var s3 = 0
+    let files = svec_new()
+    for a in args {
+        if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 49 {
+                    s1 = 1
+                } else if ch == 50 {
+                    s2 = 1
+                } else if ch == 51 {
+                    s3 = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() < 2 {
+        let _ = eprint_str("comm: usage: comm [-123] FILE1 FILE2")
+        return 1
+    }
+    let b1 = buf_read_file(files.get(0))
+    let b2 = buf_read_file(files.get(1))
+    if b1 == 0 || b2 == 0 {
+        let _ = eprint_str("comm: failed to open input file")
+        return 1
+    }
+    let n1 = buf_len(b1)
+    let n2 = buf_len(b2)
+    let out = buf_new(n1 + n2 + 64)
+    var p1 = 0
+    var p2 = 0
+    while p1 < n1 || p2 < n2 {
+        if p1 >= n1 {
+            let nl2 = buf_find_byte(b2, 10, p2)
+            var e2 = n2
+            if nl2 >= 0 {
+                e2 = nl2
+            }
+            if s2 == 0 {
+                if s1 == 0 {
+                    let _ = buf_push(out, 9)
+                }
+                let _ = buf_push_buf(out, b2, p2, e2 - p2)
+                let _ = buf_push(out, 10)
+            }
+            if nl2 >= 0 {
+                p2 = nl2 + 1
+            } else {
+                p2 = n2
+            }
+        } else if p2 >= n2 {
+            let nl1 = buf_find_byte(b1, 10, p1)
+            var e1 = n1
+            if nl1 >= 0 {
+                e1 = nl1
+            }
+            if s1 == 0 {
+                let _ = buf_push_buf(out, b1, p1, e1 - p1)
+                let _ = buf_push(out, 10)
+            }
+            if nl1 >= 0 {
+                p1 = nl1 + 1
+            } else {
+                p1 = n1
+            }
+        } else {
+            let nl1 = buf_find_byte(b1, 10, p1)
+            var e1 = n1
+            if nl1 >= 0 {
+                e1 = nl1
+            }
+            let nl2 = buf_find_byte(b2, 10, p2)
+            var e2 = n2
+            if nl2 >= 0 {
+                e2 = nl2
+            }
+            let c = cmp_buf_lines(b1, p1, e1 - p1, b2, p2, e2 - p2)
+            if c < 0 {
+                if s1 == 0 {
+                    let _ = buf_push_buf(out, b1, p1, e1 - p1)
+                    let _ = buf_push(out, 10)
+                }
+                if nl1 >= 0 {
+                    p1 = nl1 + 1
+                } else {
+                    p1 = n1
+                }
+            } else if c > 0 {
+                if s2 == 0 {
+                    if s1 == 0 {
+                        let _ = buf_push(out, 9)
+                    }
+                    let _ = buf_push_buf(out, b2, p2, e2 - p2)
+                    let _ = buf_push(out, 10)
+                }
+                if nl2 >= 0 {
+                    p2 = nl2 + 1
+                } else {
+                    p2 = n2
+                }
+            } else {
+                if s3 == 0 {
+                    if s1 == 0 {
+                        let _ = buf_push(out, 9)
+                    }
+                    if s2 == 0 {
+                        let _ = buf_push(out, 9)
+                    }
+                    let _ = buf_push_buf(out, b1, p1, e1 - p1)
+                    let _ = buf_push(out, 10)
+                }
+                if nl1 >= 0 {
+                    p1 = nl1 + 1
+                } else {
+                    p1 = n1
+                }
+                if nl2 >= 0 {
+                    p2 = nl2 + 1
+                } else {
+                    p2 = n2
+                }
+            }
+        }
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = buf_free(b1)
+    let _ = buf_free(b2)
+    return 0
+}
+
+fn parse_size_suffix(s: Str) -> i64 {
+    let n = s.len()
+    if n == 0 {
+        return 0
+    }
+    let last = s.byte_at(n - 1)
+    var mult = 1
+    var end = n
+    if last == 75 || last == 107 {
+        mult = 1024
+        end = n - 1
+    } else if last == 77 || last == 109 {
+        mult = 1048576
+        end = n - 1
+    } else if last == 71 || last == 103 {
+        mult = 1073741824
+        end = n - 1
+    }
+    return s.slice(0, end).to_i64(0) * mult
+}
+
+fn split_suffix(idx: i64, numeric: i64) -> Str {
+    let b = buf_new(8)
+    if numeric == 1 {
+        let _ = buf_push(b, 48 + idx / 10 % 10)
+        let _ = buf_push(b, 48 + idx % 10)
+    } else {
+        let _ = buf_push(b, 97 + idx / 26 % 26)
+        let _ = buf_push(b, 97 + idx % 26)
+    }
+    let s = buf_to_str(b, 0, 2)
+    let _ = buf_free(b)
+    return s
+}
+
+pub fn tek_split(args: StrVec) -> i64 {
+    var mode_bytes = 0
+    var chunk = 1000
+    var numeric = 0
+    let pos_args = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-l") == 1 && i + 1 < args.len() {
+            i = i + 1
+            chunk = args.get(i).to_i64(1000)
+            mode_bytes = 0
+        } else if a.eq("-b") == 1 && i + 1 < args.len() {
+            i = i + 1
+            chunk = parse_size_suffix(args.get(i))
+            mode_bytes = 1
+        } else if a.eq("-d") == 1 {
+            numeric = 1
+        } else {
+            let _ = pos_args.push(a)
+        }
+        i = i + 1
+    }
+    if chunk < 1 {
+        chunk = 1
+    }
+    var in_path = "-"
+    var prefix = "x"
+    if pos_args.len() >= 1 {
+        in_path = pos_args.get(0)
+    }
+    if pos_args.len() >= 2 {
+        prefix = pos_args.get(1)
+    }
+    let b = buf_read_file(in_path)
+    if b == 0 {
+        let _ = eprint_str(f"split: {in_path}: No such file or directory")
+        return 1
+    }
+    let n = buf_len(b)
+    var pos = 0
+    var part = 0
+    let out = buf_new(4096)
+    while pos < n {
+        let _ = buf_clear(out)
+        if mode_bytes == 1 {
+            var take = chunk
+            if pos + take > n {
+                take = n - pos
+            }
+            let _ = buf_push_buf(out, b, pos, take)
+            pos = pos + take
+        } else {
+            var start = pos
+            var cnt = 0
+            while pos < n && cnt < chunk {
+                let nl = buf_find_byte(b, 10, pos)
+                if nl < 0 {
+                    pos = n
+                } else {
+                    pos = nl + 1
+                }
+                cnt = cnt + 1
+            }
+            let _ = buf_push_buf(out, b, start, pos - start)
+        }
+        let suf = split_suffix(part, numeric)
+        let _ = buf_write_file(f"{prefix}{suf}", out)
+        part = part + 1
+    }
+    let _ = buf_free(out)
+    let _ = buf_free(b)
+    return 0
+}
+
+pub fn tek_shuf(args: StrVec) -> i64 {
+    var head_n = -1
+    var lo = 0
+    var hi = -1
+    var echo_mode = 0
+    let items = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-n") == 1 && i + 1 < args.len() {
+            i = i + 1
+            head_n = args.get(i).to_i64(-1)
+        } else if a.eq("-i") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let spec = args.get(i)
+            let d = spec.index_of("-")
+            if d > 0 {
+                lo = spec.slice(0, d).to_i64(0)
+                hi = spec.slice(d + 1, spec.len()).to_i64(0)
+            }
+        } else if a.eq("-e") == 1 {
+            echo_mode = 1
+        } else {
+            let _ = items.push(a)
+        }
+        i = i + 1
+    }
+    var rng = urandom_i64()
+    if rng == 0 {
+        rng = 6840346604449174068
+    }
+    let out = buf_new(4096)
+    if hi >= lo {
+        let count = hi - lo + 1
+        let a = arr_new(count)
+        var k = 0
+        while k < count {
+            let _ = arr_push(a, lo + k)
+            k = k + 1
+        }
+        var j = count - 1
+        while j > 0 {
+            rng = rng ^ rng << 13
+            rng = rng ^ ushr(rng, 7)
+            rng = rng ^ rng << 17
+            let r = (rng & 2147483647) % (j + 1)
+            let tmp = arr_get(a, j)
+            let _ = arr_set(a, j, arr_get(a, r))
+            let _ = arr_set(a, r, tmp)
+            j = j - 1
+        }
+        var lim = count
+        if head_n >= 0 && head_n < lim {
+            lim = head_n
+        }
+        k = 0
+        while k < lim {
+            let _ = buf_push_i64(out, arr_get(a, k))
+            let _ = buf_push(out, 10)
+            k = k + 1
+        }
+        let _ = buf_write_stdout(out)
+        let _ = arr_free(a)
+        let _ = buf_free(out)
+        return 0
+    }
+    if echo_mode == 1 {
+        let count = items.len()
+        let ord = arr_new(count)
+        var k = 0
+        while k < count {
+            let _ = arr_push(ord, k)
+            k = k + 1
+        }
+        var j = count - 1
+        while j > 0 {
+            rng = rng ^ rng << 13
+            rng = rng ^ ushr(rng, 7)
+            rng = rng ^ rng << 17
+            let r = (rng & 2147483647) % (j + 1)
+            let tmp = arr_get(ord, j)
+            let _ = arr_set(ord, j, arr_get(ord, r))
+            let _ = arr_set(ord, r, tmp)
+            j = j - 1
+        }
+        var lim = count
+        if head_n >= 0 && head_n < lim {
+            lim = head_n
+        }
+        k = 0
+        while k < lim {
+            let _ = buf_push_str(out, items.get(arr_get(ord, k)))
+            let _ = buf_push(out, 10)
+            k = k + 1
+        }
+        let _ = buf_write_stdout(out)
+        let _ = arr_free(ord)
+        let _ = buf_free(out)
+        return 0
+    }
+    var path = "-"
+    if items.len() > 0 {
+        path = items.get(0)
+    }
+    let b = buf_read_file(path)
+    if b == 0 {
+        let _ = eprint_str(f"shuf: {path}: No such file or directory")
+        let _ = buf_free(out)
+        return 1
+    }
+    let n = buf_len(b)
+    let starts = arr_new(1024)
+    let lens = arr_new(1024)
+    var pos = 0
+    while pos < n {
+        let nl = buf_find_byte(b, 10, pos)
+        var end = n
+        if nl >= 0 {
+            end = nl
+        }
+        let _ = arr_push(starts, pos)
+        let _ = arr_push(lens, end - pos)
+        if nl >= 0 {
+            pos = nl + 1
+        } else {
+            pos = n
+        }
+    }
+    let count = arr_len(starts)
+    let ord = arr_new(count)
+    var k = 0
+    while k < count {
+        let _ = arr_push(ord, k)
+        k = k + 1
+    }
+    var j = count - 1
+    while j > 0 {
+        rng = rng ^ rng << 13
+        rng = rng ^ ushr(rng, 7)
+        rng = rng ^ rng << 17
+        let r = (rng & 2147483647) % (j + 1)
+        let tmp = arr_get(ord, j)
+        let _ = arr_set(ord, j, arr_get(ord, r))
+        let _ = arr_set(ord, r, tmp)
+        j = j - 1
+    }
+    var lim = count
+    if head_n >= 0 && head_n < lim {
+        lim = head_n
+    }
+    k = 0
+    while k < lim {
+        let idx = arr_get(ord, k)
+        let _ = buf_push_buf(out, b, arr_get(starts, idx), arr_get(lens, idx))
+        let _ = buf_push(out, 10)
+        k = k + 1
+    }
+    let _ = buf_write_stdout(out)
+    let _ = arr_free(starts)
+    let _ = arr_free(lens)
+    let _ = arr_free(ord)
+    let _ = buf_free(b)
+    let _ = buf_free(out)
+    return 0
+}
+
+pub fn tek_column(args: StrVec) -> i64 {
+    var table_mode = 0
+    var sep = ""
+    var osep = "  "
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-t") == 1 || a.eq("--table") == 1 {
+            table_mode = 1
+        } else if (a.eq("-s") == 1 || a.eq("--separator") == 1) && i + 1 < args.len() {
+            i = i + 1
+            sep = args.get(i)
+        } else if (a.eq("-o") == 1 || a.eq("--output-separator") == 1) && i + 1 < args.len() {
+            i = i + 1
+            osep = args.get(i)
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let all_lines = svec_new()
+    for f in files {
+        let lines = io_read_lines(f)
+        for l in lines {
+            let _ = all_lines.push(l)
+        }
+    }
+    if table_mode == 0 {
+        let _ = all_lines.write_stdout()
+        return 0
+    }
+    let widths = arr_new(64)
+    let cells = svec_new()
+    let row_counts = arr_new(all_lines.len())
+    let has_sep = sep.len() > 0
+    var sep_ch = 0
+    if has_sep {
+        sep_ch = sep.byte_at(0)
+    }
+    for line in all_lines {
+        let lb = buf_from_str(line)
+        let ln = buf_len(lb)
+        var col = 0
+        var p = 0
+        if has_sep {
+            while true {
+                let nd = buf_find_byte(lb, sep_ch, p)
+                var end = ln
+                var more = 0
+                if nd >= 0 {
+                    end = nd
+                    more = 1
+                }
+                let clen = end - p
+                let _ = cells.push(buf_to_str(lb, p, clen))
+                if col >= arr_len(widths) {
+                    let _ = arr_push(widths, clen)
+                } else if clen > arr_get(widths, col) {
+                    let _ = arr_set(widths, col, clen)
+                }
+                col = col + 1
+                if more == 0 {
+                    break
+                }
+                p = nd + 1
+            }
+        } else {
+            while p < ln {
+                while p < ln && (buf_get(lb, p) == 32 || buf_get(lb, p) == 9) {
+                    p = p + 1
+                }
+                if p >= ln {
+                    break
+                }
+                let st = p
+                while p < ln && buf_get(lb, p) != 32 && buf_get(lb, p) != 9 {
+                    p = p + 1
+                }
+                let clen = p - st
+                let _ = cells.push(buf_to_str(lb, st, clen))
+                if col >= arr_len(widths) {
+                    let _ = arr_push(widths, clen)
+                } else if clen > arr_get(widths, col) {
+                    let _ = arr_set(widths, col, clen)
+                }
+                col = col + 1
+            }
+        }
+        let _ = arr_push(row_counts, col)
+        let _ = buf_free(lb)
+    }
+    let out = buf_new(4096)
+    var cidx = 0
+    var r = 0
+    while r < arr_len(row_counts) {
+        let rc = arr_get(row_counts, r)
+        var c = 0
+        while c < rc {
+            let cell = cells.get(cidx)
+            let _ = buf_push_str(out, cell)
+            if c + 1 < rc {
+                var pad = arr_get(widths, c) - cell.len()
+                while pad > 0 {
+                    let _ = buf_push(out, 32)
+                    pad = pad - 1
+                }
+                let _ = buf_push_str(out, osep)
+            }
+            cidx = cidx + 1
+            c = c + 1
+        }
+        let _ = buf_push(out, 10)
+        r = r + 1
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = arr_free(widths)
+    let _ = arr_free(row_counts)
+    return 0
+}
+
+fn is_ident_start(c: i64) -> i64 {
+    if c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 {
+        return 1
+    }
+    return 0
+}
+
+fn is_ident_cont(c: i64) -> i64 {
+    if is_ident_start(c) == 1 || c >= 48 && c <= 57 {
+        return 1
+    }
+    return 0
+}
+
+pub fn tek_envsubst(args: StrVec) -> i64 {
+    let filter_map = smap_new()
+    var has_filter = 0
+    if args.len() > 0 {
+        has_filter = 1
+        let allow_b = buf_from_str(args.get(0))
+        let an = buf_len(allow_b)
+        var p = 0
+        while p < an {
+            if buf_get(allow_b, p) == 36 {
+                p = p + 1
+                if p < an && buf_get(allow_b, p) == 123 {
+                    p = p + 1
+                    let st = p
+                    while p < an && buf_get(allow_b, p) != 125 {
+                        p = p + 1
+                    }
+                    let _ = filter_map.set_i64(buf_to_str(allow_b, st, p - st), 1)
+                } else {
+                    let st = p
+                    while p < an && is_ident_cont(buf_get(allow_b, p)) == 1 {
+                        p = p + 1
+                    }
+                    if p > st {
+                        let _ = filter_map.set_i64(buf_to_str(allow_b, st, p - st), 1)
+                    }
+                }
+            }
+            p = p + 1
+        }
+        let _ = buf_free(allow_b)
+    }
+    let inp = buf_read_file("-")
+    if inp == 0 {
+        return 1
+    }
+    let n = buf_len(inp)
+    let out = buf_new(n + 64)
+    var i = 0
+    while i < n {
+        let c = buf_get(inp, i)
+        if c == 36 && i + 1 < n {
+            let nxt = buf_get(inp, i + 1)
+            if nxt == 123 {
+                let close = buf_find_byte(inp, 125, i + 2)
+                if close > i + 2 {
+                    let name = buf_to_str(inp, i + 2, close - i - 2)
+                    var ok = 1
+                    if has_filter == 1 && filter_map.get_i64(name) == 0 {
+                        ok = 0
+                    }
+                    if ok == 1 {
+                        let _ = buf_push_str(out, env_get(name))
+                        i = close + 1
+                        continue
+                    }
+                }
+            } else if is_ident_start(nxt) == 1 {
+                var j = i + 2
+                while j < n && is_ident_cont(buf_get(inp, j)) == 1 {
+                    j = j + 1
+                }
+                let name = buf_to_str(inp, i + 1, j - i - 1)
+                var ok = 1
+                if has_filter == 1 && filter_map.get_i64(name) == 0 {
+                    ok = 0
+                }
+                if ok == 1 {
+                    let _ = buf_push_str(out, env_get(name))
+                    i = j
+                    continue
+                }
+            }
+        }
+        let _ = buf_push(out, c)
+        i = i + 1
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = buf_free(inp)
+    return 0
+}
+
+pub fn tek_cmp(args: StrVec) -> i64 {
+    var silent = 0
+    var verbose = 0
+    var limit = -1
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-s") == 1 || a.eq("--silent") == 1 || a.eq("--quiet") == 1 {
+            silent = 1
+        } else if a.eq("-l") == 1 || a.eq("--verbose") == 1 {
+            verbose = 1
+        } else if a.eq("-n") == 1 && i + 1 < args.len() {
+            i = i + 1
+            limit = parse_size_suffix(args.get(i))
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() < 2 {
+        let _ = eprint_str("cmp: usage: cmp [-s|-l] [-n LIMIT] FILE1 FILE2")
+        return 2
+    }
+    let f1 = files.get(0)
+    let f2 = files.get(1)
+    let b1 = buf_read_file(f1)
+    if b1 == 0 {
+        if silent == 0 {
+            let _ = eprint_str(f"cmp: {f1}: No such file or directory")
+        }
+        return 2
+    }
+    let b2 = buf_read_file(f2)
+    if b2 == 0 {
+        let _ = buf_free(b1)
+        if silent == 0 {
+            let _ = eprint_str(f"cmp: {f2}: No such file or directory")
+        }
+        return 2
+    }
+    var n1 = buf_len(b1)
+    var n2 = buf_len(b2)
+    if limit >= 0 {
+        if n1 > limit {
+            n1 = limit
+        }
+        if n2 > limit {
+            n2 = limit
+        }
+    }
+    var min_n = n1
+    if n2 < min_n {
+        min_n = n2
+    }
+    if n1 == n2 && buf_cmp(b1, 0, b2, 0, min_n) == 0 {
+        let _ = buf_free(b1)
+        let _ = buf_free(b2)
+        return 0
+    }
+    if silent == 1 {
+        let _ = buf_free(b1)
+        let _ = buf_free(b2)
+        return 1
+    }
+    var line = 1
+    var diff = 0
+    var p = 0
+    while p < min_n {
+        let c1 = buf_get(b1, p)
+        let c2 = buf_get(b2, p)
+        if c1 != c2 {
+            diff = 1
+            if verbose == 1 {
+                let _ = stdout_write(f"{p + 1} {c1} {c2}\n")
+            } else {
+                let _ = stdout_write(f"{f1} {f2} differ: byte {p + 1}, line {line}\n")
+                let _ = stdout_flush()
+                let _ = buf_free(b1)
+                let _ = buf_free(b2)
+                return 1
+            }
+        }
+        if c1 == 10 {
+            line = line + 1
+        }
+        p = p + 1
+    }
+    if n1 != n2 {
+        var shorter = f1
+        if n2 < n1 {
+            shorter = f2
+        }
+        let _ = eprint_str(f"cmp: EOF on {shorter} after byte {min_n}")
+        let _ = stdout_flush()
+        let _ = buf_free(b1)
+        let _ = buf_free(b2)
+        return 1
+    }
+    let _ = stdout_flush()
+    let _ = buf_free(b1)
+    let _ = buf_free(b2)
+    return diff
+}
+
+fn push_oct_pad(out: i64, val: i64, digits: i64) -> i64 {
+    let tmp = buf_new(24)
+    var v = val
+    var k = 0
+    while k < digits {
+        let _ = buf_push(tmp, 48 + (v & 7))
+        v = ushr(v, 3)
+        k = k + 1
+    }
+    let _ = buf_reverse_range(tmp, 0, digits)
+    let _ = buf_push_buf(out, tmp, 0, digits)
+    let _ = buf_free(tmp)
+    return 0
+}
+
+fn push_hex_pad(out: i64, val: i64, digits: i64) -> i64 {
+    let hex = buf_from_str("0123456789abcdef")
+    let tmp = buf_new(24)
+    var v = val
+    var k = 0
+    while k < digits {
+        let _ = buf_push(tmp, buf_get(hex, v & 15))
+        v = ushr(v, 4)
+        k = k + 1
+    }
+    let _ = buf_reverse_range(tmp, 0, digits)
+    let _ = buf_push_buf(out, tmp, 0, digits)
+    let _ = buf_free(tmp)
+    let _ = buf_free(hex)
+    return 0
+}
+
+pub fn tek_od(args: StrVec) -> i64 {
+    var addr_rad = 111
+    var fmt = 0
+    var skip = 0
+    var limit = -1
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-A") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let r = args.get(i)
+            if r.len() > 0 {
+                addr_rad = r.byte_at(0)
+            }
+        } else if a.eq("-t") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let t = args.get(i)
+            if t.eq("o1") == 1 {
+                fmt = 1
+            } else if t.eq("x1") == 1 {
+                fmt = 2
+            } else if t.eq("x2") == 1 || t.eq("x") == 1 {
+                fmt = 3
+            } else if t.eq("x4") == 1 {
+                fmt = 4
+            } else if t.eq("u1") == 1 {
+                fmt = 5
+            } else if t.eq("c") == 1 || t.eq("a") == 1 {
+                fmt = 6
+            } else {
+                fmt = 0
+            }
+        } else if a.eq("-x") == 1 {
+            fmt = 3
+        } else if a.eq("-b") == 1 {
+            fmt = 1
+        } else if a.eq("-c") == 1 {
+            fmt = 6
+        } else if a.eq("-j") == 1 && i + 1 < args.len() {
+            i = i + 1
+            skip = parse_size_suffix(args.get(i))
+        } else if a.eq("-N") == 1 && i + 1 < args.len() {
+            i = i + 1
+            limit = parse_size_suffix(args.get(i))
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let data = buf_new(4096)
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"od: {f}: No such file or directory")
+            let _ = buf_free(data)
+            return 1
+        }
+        let _ = buf_push_buf(data, b, 0, buf_len(b))
+        let _ = buf_free(b)
+    }
+    let total = buf_len(data)
+    var st = skip
+    if st > total {
+        st = total
+    }
+    var end = total
+    if limit >= 0 && st + limit < end {
+        end = st + limit
+    }
+    let out = buf_new((end - st) * 4 + 128)
+    var off = st
+    while off < end {
+        if addr_rad == 111 {
+            let _ = push_oct_pad(out, off, 7)
+        } else if addr_rad == 120 {
+            let _ = push_hex_pad(out, off, 6)
+        } else if addr_rad == 100 {
+            let _ = push_padded_i64(out, off, 7)
+        }
+        var row_end = off + 16
+        if row_end > end {
+            row_end = end
+        }
+        if fmt == 1 {
+            var p = off
+            while p < row_end {
+                let _ = buf_push(out, 32)
+                let _ = push_oct_pad(out, buf_get(data, p), 3)
+                p = p + 1
+            }
+        } else if fmt == 2 {
+            var p = off
+            while p < row_end {
+                let _ = buf_push(out, 32)
+                let _ = buf_push_hex_u8(out, buf_get(data, p))
+                p = p + 1
+            }
+        } else if fmt == 3 {
+            var p = off
+            while p < row_end {
+                let lo = buf_get(data, p)
+                var hi = 0
+                if p + 1 < row_end {
+                    hi = buf_get(data, p + 1)
+                }
+                let _ = buf_push(out, 32)
+                let _ = push_hex_pad(out, hi << 8 | lo, 4)
+                p = p + 2
+            }
+        } else if fmt == 4 {
+            var p = off
+            while p < row_end {
+                var w = buf_get(data, p)
+                if p + 1 < row_end {
+                    w = w | buf_get(data, p + 1) << 8
+                }
+                if p + 2 < row_end {
+                    w = w | buf_get(data, p + 2) << 16
+                }
+                if p + 3 < row_end {
+                    w = w | buf_get(data, p + 3) << 24
+                }
+                let _ = buf_push(out, 32)
+                let _ = push_hex_pad(out, w, 8)
+                p = p + 4
+            }
+        } else if fmt == 5 {
+            var p = off
+            while p < row_end {
+                let _ = buf_push(out, 32)
+                let _ = push_padded_i64(out, buf_get(data, p), 3)
+                p = p + 1
+            }
+        } else if fmt == 6 {
+            var p = off
+            while p < row_end {
+                let c = buf_get(data, p)
+                if c == 0 {
+                    let _ = buf_push_str(out, "  \\0")
+                } else if c == 10 {
+                    let _ = buf_push_str(out, "  \\n")
+                } else if c == 13 {
+                    let _ = buf_push_str(out, "  \\r")
+                } else if c == 9 {
+                    let _ = buf_push_str(out, "  \\t")
+                } else if c >= 32 && c <= 126 {
+                    let _ = buf_push_str(out, "   ")
+                    let _ = buf_push(out, c)
+                } else {
+                    let _ = buf_push(out, 32)
+                    let _ = push_oct_pad(out, c, 3)
+                }
+                p = p + 1
+            }
+        } else {
+            var p = off
+            while p < row_end {
+                let lo = buf_get(data, p)
+                var hi = 0
+                if p + 1 < row_end {
+                    hi = buf_get(data, p + 1)
+                }
+                let _ = buf_push(out, 32)
+                let _ = push_oct_pad(out, hi << 8 | lo, 6)
+                p = p + 2
+            }
+        }
+        let _ = buf_push(out, 10)
+        off = row_end
+    }
+    if addr_rad == 111 {
+        let _ = push_oct_pad(out, end, 7)
+        let _ = buf_push(out, 10)
+    } else if addr_rad == 120 {
+        let _ = push_hex_pad(out, end, 6)
+        let _ = buf_push(out, 10)
+    } else if addr_rad == 100 {
+        let _ = push_padded_i64(out, end, 7)
+        let _ = buf_push(out, 10)
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = buf_free(data)
+    return 0
+}
+
+test "text_cmp_isutf8_and_split" {
+    let dir = test_tempdir()
+    let a = path_join(dir, "a.txt")
+    let b = path_join(dir, "b.txt")
+    let c = path_join(dir, "c.txt")
+    let _ = fs_write_str(a, "identical content\n")
+    let _ = fs_write_str(b, "identical content\n")
+    let _ = fs_write_str(c, "different content\n")
+    let same_args = svec_new()
+    let _ = same_args.push("-s")
+    let _ = same_args.push(a)
+    let _ = same_args.push(b)
+    assert_eq(tek_cmp(same_args), 0)
+    let diff_args = svec_new()
+    let _ = diff_args.push("-s")
+    let _ = diff_args.push(a)
+    let _ = diff_args.push(c)
+    assert_eq(tek_cmp(diff_args), 1)
+    let u_ok = svec_new()
+    let _ = u_ok.push("-q")
+    let _ = u_ok.push(a)
+    assert_eq(tek_isutf8(u_ok), 0)
+    let bad_path = path_join(dir, "bad.bin")
+    let bad_buf = buf_new(4)
+    let _ = buf_push(bad_buf, 255)
+    let _ = buf_push(bad_buf, 254)
+    let _ = buf_write_file(bad_path, bad_buf)
+    let _ = buf_free(bad_buf)
+    let u_bad = svec_new()
+    let _ = u_bad.push("-q")
+    let _ = u_bad.push(bad_path)
+    assert_eq(tek_isutf8(u_bad), 1)
+    let inp = path_join(dir, "lines.txt")
+    let _ = fs_write_str(inp, "line1\nline2\nline3\nline4\nline5\n")
+    let prefix = path_join(dir, "chunk_")
+    let sp_args = svec_new()
+    let _ = sp_args.push("-l")
+    let _ = sp_args.push("2")
+    let _ = sp_args.push(inp)
+    let _ = sp_args.push(prefix)
+    assert_eq(tek_split(sp_args), 0)
+    assert_str_eq(fs_read_str(f"{prefix}aa"), "line1\nline2\n")
+    assert_str_eq(fs_read_str(f"{prefix}ab"), "line3\nline4\n")
+    assert_str_eq(fs_read_str(f"{prefix}ac"), "line5\n")
+}

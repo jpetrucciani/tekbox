@@ -1,0 +1,99 @@
+//! Unit & signal-hook tests for `tekbox` and Tektite's POSIX signal callbacks.
+pub fn on_usr1(sig: i64) -> i64 {
+    let st = smap_named("sig_test_state")
+    let _ = st.inc(sys_signal_name(sig), 1)
+    return 0
+}
+
+pub fn on_hup(sig: i64) -> i64 {
+    let st = smap_named("sig_test_state")
+    let _ = st.inc(sys_signal_name(sig), 1)
+    return 0
+}
+
+test "posix_signal_callbacks_sighup_and_sigusr1" {
+    let st = smap_named("sig_test_state")
+    let _ = st.set_i64("SIGHUP", 0)
+    let _ = st.set_i64("SIGUSR1", 0)
+    assert_eq(sys_on_signal("SIGHUP", on_hup), 1)
+    let sig_usr1 = sys_on_signal("SIGUSR1", on_usr1)
+    assert(sig_usr1 == 10 || sig_usr1 == 30)
+    let pid = sys_getpid()
+    trusted {
+        assert_eq(sys_kill(pid, "SIGHUP"), 1)
+        assert_eq(sys_kill(pid, "SIGUSR1"), 1)
+    }
+    let _ = time_sleep_ms(80)
+    assert_eq(st.get_i64("SIGHUP"), 1)
+    assert_eq(st.get_i64("SIGUSR1"), 1)
+}
+
+test "coreutils_svec_fs_glob_and_sha256" {
+    let dir = test_tempdir()
+    let f1 = path_join(dir, "alpha.txt")
+    let f2 = path_join(dir, "beta.tek")
+    let _ = fs_write_str(f1, "abc")
+    let _ = fs_write_str(f2, "hello world\nsecond line\n")
+    assert_str_eq(sha256_file(f1), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert_eq(fs_stat_size(f1), 3)
+    assert_eq(fs_stat_is_file(f1), 1)
+    assert_eq(fs_stat_is_dir(dir), 1)
+    let entries = fs_readdir(dir)
+    assert_eq(entries.len(), 2)
+    var found_tek = 0
+    for name in entries {
+        if glob_match("*.tek", name) == 1 {
+            found_tek = found_tek + 1
+        }
+    }
+    assert_eq(found_tek, 1)
+}
+
+test "native_buf_arr_and_bitwise_jit_parity" {
+    assert_eq(ushr(-1, 60), 15)
+    assert_eq(rotl32(305419896, 8), 878082066)
+    assert_eq(rotr32(305419896, 8), 2014458966)
+    assert(unix_time_ms() > 1700000000000)
+    let b = buf_from_str("hello tektite")
+    assert_eq(buf_len(b), 13)
+    assert_eq(buf_count_byte(b, 116), 3)
+    assert_eq(buf_find_byte(b, 32, 0), 5)
+    assert_eq(buf_rfind_byte(b, 101, 13), 12)
+    let _ = buf_reverse_range(b, 0, 5)
+    assert_str_eq(buf_to_str(b, 0, 5), "olleh")
+    let _ = buf_free(b)
+    let a = arr_new(4)
+    let _ = arr_push(a, 42)
+    let _ = arr_push(a, 7)
+    let _ = arr_push(a, 19)
+    let _ = arr_sort(a)
+    assert_eq(arr_get(a, 0), 7)
+    assert_eq(arr_get(a, 1), 19)
+    assert_eq(arr_get(a, 2), 42)
+    let _ = arr_free(a)
+}
+
+test "std_net_udp_tcp_and_atomic_fs_jit_parity" {
+    let dir = test_tempdir()
+    let f = path_join(dir, "excl.txt")
+    assert_eq(fs_create_excl(f, 384), 1)
+    assert_eq(fs_create_excl(f, 384), 0)
+    let d = path_join(dir, "privdir")
+    assert_eq(fs_mkdir_mode(d, 448), 1)
+    assert_eq(fs_mkdir_mode(d, 448), 0)
+    let srv = net_udp_bind("127.0.0.1", 19876)
+    if srv >= 0 {
+        let cli = net_udp_socket(0)
+        assert(cli >= 0)
+        let msg = buf_from_str("hello-std-net")
+        assert_eq(net_udp_send_to(cli, "127.0.0.1", 19876, msg, 0, buf_len(msg)), 13)
+        let rbuf = buf_new(64)
+        let rn = net_udp_recv(srv, rbuf, 64, 1000)
+        assert_eq(rn, 13)
+        assert_str_eq(buf_to_str(rbuf, 0, 13), "hello-std-net")
+        let _ = buf_free(msg)
+        let _ = buf_free(rbuf)
+        let _ = net_close(cli)
+        let _ = net_close(srv)
+    }
+}

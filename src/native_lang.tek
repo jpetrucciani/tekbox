@@ -1,0 +1,2865 @@
+//! Pure native Tektite implementations of Group 2B language/interpreter applets:
+//! `sed` (stream editor), `awk` (pattern/action processor), and `jq` (JSON query & transform engine).
+fn sed_match_pat(line: Str, pat: Str, icase: i64) -> i64 {
+    if pat.len() == 0 {
+        return 1
+    }
+    var hay = line
+    var nd = pat
+    if icase == 1 {
+        hay = line.to_lower()
+        nd = pat.to_lower()
+    }
+    var anch_start = 0
+    var anch_end = 0
+    if nd.starts_with("^") == 1 {
+        anch_start = 1
+        nd = nd.slice(1, nd.len())
+    }
+    if nd.ends_with("$") == 1 {
+        anch_end = 1
+        nd = nd.slice(0, nd.len() - 1)
+    }
+    if anch_start == 1 && anch_end == 1 {
+        return hay.eq(nd)
+    }
+    if anch_start == 1 {
+        return hay.starts_with(nd)
+    }
+    if anch_end == 1 {
+        return hay.ends_with(nd)
+    }
+    return hay.contains(nd)
+}
+
+fn sed_subst_line(line: Str, pat: Str, rep: Str, global: i64, icase: i64) -> Str {
+    if pat.len() == 0 {
+        return line
+    }
+    var anch_start = 0
+    var anch_end = 0
+    var p = pat
+    if p.starts_with("^") == 1 {
+        anch_start = 1
+        p = p.slice(1, p.len())
+    }
+    if p.ends_with("$") == 1 {
+        anch_end = 1
+        p = p.slice(0, p.len() - 1)
+    }
+    if p.len() == 0 {
+        if anch_start == 1 {
+            return f"{rep}{line}"
+        }
+        if anch_end == 1 {
+            return f"{line}{rep}"
+        }
+        return line
+    }
+    let lb = buf_from_str(line)
+    let ln = buf_len(lb)
+    var search_b = lb
+    var pat_b = buf_from_str(p)
+    if icase == 1 {
+        search_b = buf_from_str(line.to_lower())
+        let _ = buf_free(pat_b)
+        pat_b = buf_from_str(p.to_lower())
+    }
+    let pn = buf_len(pat_b)
+    let out = buf_new(ln + 32)
+    var pos = 0
+    var did = 0
+    while pos <= ln {
+        var hit = -1
+        if anch_start == 1 {
+            if pos == 0 && ln >= pn && buf_cmp(search_b, 0, pat_b, 0, pn) == 0 {
+                if anch_end == 0 || ln == pn {
+                    hit = 0
+                }
+            }
+        } else if anch_end == 1 {
+            if ln >= pn && pos <= ln - pn && buf_cmp(search_b, ln - pn, pat_b, 0, pn) == 0 {
+                hit = ln - pn
+            }
+        } else {
+            hit = buf_find_sub(search_b, pos, ln, pat_b, 0, pn)
+        }
+        if hit < 0 {
+            let _ = buf_push_buf(out, lb, pos, ln - pos)
+            break
+        }
+        let _ = buf_push_buf(out, lb, pos, hit - pos)
+        let rb = buf_from_str(rep)
+        let rn = buf_len(rb)
+        var ri = 0
+        while ri < rn {
+            let rc = buf_get(rb, ri)
+            if rc == 92 && ri + 1 < rn {
+                let nx = buf_get(rb, ri + 1)
+                if nx == 110 {
+                    let _ = buf_push(out, 10)
+                } else if nx == 116 {
+                    let _ = buf_push(out, 9)
+                } else {
+                    let _ = buf_push(out, nx)
+                }
+                ri = ri + 2
+            } else if rc == 38 {
+                let _ = buf_push_buf(out, lb, hit, pn)
+                ri = ri + 1
+            } else {
+                let _ = buf_push(out, rc)
+                ri = ri + 1
+            }
+        }
+        let _ = buf_free(rb)
+        pos = hit + pn
+        did = 1
+        if global == 0 || anch_start == 1 || anch_end == 1 {
+            let _ = buf_push_buf(out, lb, pos, ln - pos)
+            break
+        }
+    }
+    let res = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    let _ = buf_free(pat_b)
+    if icase == 1 {
+        let _ = buf_free(search_b)
+    }
+    let _ = buf_free(lb)
+    return res
+}
+
+fn sed_translit(line: Str, src: Str, dst: Str) -> Str {
+    let lb = buf_from_str(line)
+    let sb = buf_from_str(src)
+    let db = buf_from_str(dst)
+    let ln = buf_len(lb)
+    let sn = buf_len(sb)
+    let dn = buf_len(db)
+    let lut = buf_new(256)
+    let _ = buf_resize(lut, 256)
+    var i = 0
+    while i < 256 {
+        let _ = buf_set(lut, i, i)
+        i = i + 1
+    }
+    i = 0
+    while i < sn && i < dn {
+        let _ = buf_set(lut, buf_get(sb, i), buf_get(db, i))
+        i = i + 1
+    }
+    let out = buf_new(ln + 1)
+    let _ = buf_resize(out, ln)
+    i = 0
+    while i < ln {
+        let _ = buf_set(out, i, buf_get(lut, buf_get(lb, i)))
+        i = i + 1
+    }
+    let res = buf_to_str(out, 0, ln)
+    let _ = buf_free(out)
+    let _ = buf_free(lut)
+    let _ = buf_free(sb)
+    let _ = buf_free(db)
+    let _ = buf_free(lb)
+    return res
+}
+
+fn sed_split_cmds(script: Str) -> StrVec {
+    let out = svec_new()
+    let b = buf_from_str(script)
+    let n = buf_len(b)
+    var st = 0
+    var i = 0
+    while i < n {
+        let c = buf_get(b, i)
+        if c == 10 || c == 59 {
+            let part = buf_to_str(b, st, i - st).trim()
+            if part.len() > 0 {
+                let _ = out.push(part)
+            }
+            st = i + 1
+        }
+        i = i + 1
+    }
+    if st < n {
+        let part = buf_to_str(b, st, n - st).trim()
+        if part.len() > 0 {
+            let _ = out.push(part)
+        }
+    }
+    let _ = buf_free(b)
+    return out
+}
+
+fn sed_parse_addr_and_exec(cmd: Str, line: Str, lno: i64, is_last: i64, state: i64) -> Str {
+    var p = 0
+    let n = cmd.len()
+    var addr_match = 1
+    if p < n && cmd.byte_at(p) == 47 {
+        let close = cmd.slice(1, n).index_of("/")
+        if close >= 0 {
+            let pat = cmd.slice(1, 1 + close)
+            addr_match = sed_match_pat(line, pat, 0)
+            p = close + 2
+        }
+    } else if p < n && cmd.byte_at(p) == 36 {
+        addr_match = is_last
+        p = p + 1
+    } else if p < n && cmd.byte_at(p) >= 48 && cmd.byte_at(p) <= 57 {
+        var e1 = p
+        while e1 < n && cmd.byte_at(e1) >= 48 && cmd.byte_at(e1) <= 57 {
+            e1 = e1 + 1
+        }
+        let n1 = cmd.slice(p, e1).to_i64(0)
+        p = e1
+        if p < n && cmd.byte_at(p) == 44 {
+            p = p + 1
+            if p < n && cmd.byte_at(p) == 36 {
+                addr_match = 0
+                if lno >= n1 {
+                    addr_match = 1
+                }
+                p = p + 1
+            } else {
+                var e2 = p
+                while e2 < n && cmd.byte_at(e2) >= 48 && cmd.byte_at(e2) <= 57 {
+                    e2 = e2 + 1
+                }
+                let n2 = cmd.slice(p, e2).to_i64(0)
+                addr_match = 0
+                if lno >= n1 && lno <= n2 {
+                    addr_match = 1
+                }
+                p = e2
+            }
+        } else {
+            addr_match = 0
+            if lno == n1 {
+                addr_match = 1
+            }
+        }
+    }
+    while p < n && cmd.byte_at(p) == 32 {
+        p = p + 1
+    }
+    if p < n && cmd.byte_at(p) == 33 {
+        addr_match = 1 - addr_match
+        p = p + 1
+    }
+    if addr_match == 0 || p >= n {
+        return line
+    }
+    let op = cmd.byte_at(p)
+    if op == 100 {
+        let _ = arr_set(state, 0, 1)
+        return line
+    }
+    if op == 112 {
+        let _ = stdout_write(f"{line}\n")
+        return line
+    }
+    if op == 113 {
+        let _ = arr_set(state, 2, 1)
+        return line
+    }
+    if op == 61 {
+        let _ = stdout_write(f"{lno}\n")
+        return line
+    }
+    if (op == 115 || op == 121) && p + 1 < n {
+        let delim = cmd.byte_at(p + 1)
+        let cb = buf_from_str(cmd)
+        let d1 = p + 1
+        var d2 = d1 + 1
+        while d2 < n {
+            if buf_get(cb, d2) == 92 {
+                d2 = d2 + 2
+                continue
+            }
+            if buf_get(cb, d2) == delim {
+                break
+            }
+            d2 = d2 + 1
+        }
+        var d3 = d2 + 1
+        while d3 < n {
+            if buf_get(cb, d3) == 92 {
+                d3 = d3 + 2
+                continue
+            }
+            if buf_get(cb, d3) == delim {
+                break
+            }
+            d3 = d3 + 1
+        }
+        if d2 < n && d3 < n {
+            let part1 = buf_to_str(cb, d1 + 1, d2 - d1 - 1)
+            let part2 = buf_to_str(cb, d2 + 1, d3 - d2 - 1)
+            let flags = buf_to_str(cb, d3 + 1, n - d3 - 1)
+            let _ = buf_free(cb)
+            if op == 121 {
+                return sed_translit(line, part1, part2)
+            }
+            var global = 0
+            var icase = 0
+            var pr = 0
+            if flags.contains("g") == 1 {
+                global = 1
+            }
+            if flags.contains("i") == 1 || flags.contains("I") == 1 {
+                icase = 1
+            }
+            if flags.contains("p") == 1 {
+                pr = 1
+            }
+            let next_line = sed_subst_line(line, part1, part2, global, icase)
+            if pr == 1 && next_line.eq(line) == 0 {
+                let _ = stdout_write(f"{next_line}\n")
+            }
+            return next_line
+        }
+        let _ = buf_free(cb)
+    }
+    return line
+}
+
+pub fn tek_sed(args: StrVec) -> i64 {
+    var quiet = 0
+    var inplace = 0
+    let scripts = svec_new()
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-n") == 1 || a.eq("--quiet") == 1 || a.eq("--silent") == 1 {
+            quiet = 1
+        } else if a.eq("-i") == 1 || a.starts_with("-i") == 1 {
+            inplace = 1
+        } else if a.eq("-E") == 1 || a.eq("-r") == 1 {
+            i = i
+        } else if a.eq("-e") == 1 && i + 1 < args.len() {
+            i = i + 1
+            for c in sed_split_cmds(args.get(i)) {
+                let _ = scripts.push(c)
+            }
+        } else if scripts.len() == 0 && a.starts_with("-") == 0 {
+            for c in sed_split_cmds(a) {
+                let _ = scripts.push(c)
+            }
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    if quiet == 0 && inplace == 0 && scripts.len() == 1 {
+        let sc = scripts.get(0)
+        if sc.starts_with("s") == 1 && sc.len() >= 5 {
+            let delim = sc.byte_at(1)
+            let cb = buf_from_str(sc)
+            let cn = buf_len(cb)
+            let d2 = buf_find_byte(cb, delim, 2)
+            var d3 = -1
+            if d2 > 2 {
+                d3 = buf_find_byte(cb, delim, d2 + 1)
+            }
+            if d2 > 2 && d3 > d2 {
+                let p1 = buf_to_str(cb, 2, d2 - 2)
+                let p2 = buf_to_str(cb, d2 + 1, d3 - d2 - 1)
+                let fl = buf_to_str(cb, d3 + 1, cn - d3 - 1)
+                let _ = buf_free(cb)
+                if fl.eq("g") == 1 && p1.len() > 0 && p1.starts_with("^") == 0 && p1.ends_with("$") == 0 && p1.contains("\\") == 0 && p2.contains("&") == 0 && p2.contains("\\") == 0 {
+                    let pat_b = buf_from_str(p1)
+                    let rep_b = buf_from_str(p2)
+                    let pn = buf_len(pat_b)
+                    let rn = buf_len(rep_b)
+                    let out = buf_new(262144)
+                    for f in files {
+                        let b = buf_read_file(f)
+                        if b == 0 {
+                            continue
+                        }
+                        let n = buf_len(b)
+                        var pos = 0
+                        while pos < n {
+                            let hit = buf_find_sub(b, pos, n, pat_b, 0, pn)
+                            if hit < 0 {
+                                let _ = buf_push_buf(out, b, pos, n - pos)
+                                break
+                            }
+                            let _ = buf_push_buf(out, b, pos, hit - pos)
+                            let _ = buf_push_buf(out, rep_b, 0, rn)
+                            pos = hit + pn
+                            if buf_len(out) >= 245760 {
+                                let _ = buf_write_stdout(out)
+                                let _ = buf_clear(out)
+                            }
+                        }
+                        if buf_len(out) > 0 {
+                            let _ = buf_write_stdout(out)
+                            let _ = buf_clear(out)
+                        }
+                        let _ = buf_free(b)
+                    }
+                    let _ = buf_free(out)
+                    let _ = buf_free(pat_b)
+                    let _ = buf_free(rep_b)
+                    return 0
+                }
+            } else {
+                let _ = buf_free(cb)
+            }
+        }
+    }
+    let state = arr_new(3)
+    let _ = arr_resize(state, 3)
+    for f in files {
+        let lines = io_read_lines(f)
+        let n = lines.len()
+        let out = buf_new(4096)
+        var li = 0
+        var quit = 0
+        while li < n && quit == 0 {
+            var cur = lines.get(li)
+            let _ = arr_set(state, 0, 0)
+            let _ = arr_set(state, 1, 0)
+            let _ = arr_set(state, 2, 0)
+            var is_last = 0
+            if li + 1 == n {
+                is_last = 1
+            }
+            for cmd in scripts {
+                cur = sed_parse_addr_and_exec(cmd, cur, li + 1, is_last, state)
+                if arr_get(state, 0) == 1 || arr_get(state, 2) == 1 {
+                    break
+                }
+            }
+            if arr_get(state, 0) == 0 && quiet == 0 {
+                if inplace == 1 && f.eq("-") == 0 {
+                    let _ = buf_push_str(out, cur)
+                    let _ = buf_push(out, 10)
+                } else {
+                    let _ = stdout_write(f"{cur}\n")
+                }
+            }
+            if arr_get(state, 2) == 1 {
+                quit = 1
+            }
+            li = li + 1
+        }
+        if inplace == 1 && f.eq("-") == 0 {
+            let _ = buf_write_file(f, out)
+        }
+        let _ = buf_free(out)
+    }
+    let _ = stdout_flush()
+    let _ = arr_free(state)
+    return 0
+}
+
+fn awk_split_fields(line: Str, fs: Str) -> StrVec {
+    let flds = svec_new()
+    if fs.eq(" ") == 1 {
+        return split_ws_fields(line)
+    }
+    let n = line.split_count(fs)
+    var i = 0
+    while i < n {
+        let _ = flds.push(line.split_get(fs, i))
+        i = i + 1
+    }
+    return flds
+}
+
+fn awk_is_num_str(s: Str) -> i64 {
+    let t = s.trim()
+    if t.len() == 0 {
+        return 0
+    }
+    var i = 0
+    if t.byte_at(0) == 45 || t.byte_at(0) == 43 {
+        if t.len() == 1 {
+            return 0
+        }
+        i = 1
+    }
+    while i < t.len() {
+        let c = t.byte_at(i)
+        if c < 48 || c > 57 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn awk_eval_expr(raw: Str, line: Str, flds: StrVec, vars: StrMap) -> Str {
+    let expr = raw.trim()
+    if expr.len() == 0 {
+        return ""
+    }
+    if expr.starts_with("(") == 1 && expr.ends_with(")") == 1 {
+        return awk_eval_expr(expr.slice(1, expr.len() - 1), line, flds, vars)
+    }
+    if expr.len() >= 2 && expr.starts_with("\"") == 1 && expr.ends_with("\"") == 1 {
+        let inner = expr.slice(1, expr.len() - 1)
+        if inner.index_of("\"") < 0 {
+            return inner
+        }
+    }
+    let eb = buf_from_str(expr)
+    let en = buf_len(eb)
+    var depth = 0
+    var in_q = 0
+    var i = 0
+    while i + 1 < en {
+        let c = buf_get(eb, i)
+        if c == 34 {
+            in_q = 1 - in_q
+        } else if in_q == 0 {
+            if c == 40 {
+                depth = depth + 1
+            } else if c == 41 {
+                depth = depth - 1
+            } else if depth == 0 && c == 124 && buf_get(eb, i + 1) == 124 {
+                let l = awk_eval_expr(buf_to_str(eb, 0, i), line, flds, vars)
+                let r = awk_eval_expr(buf_to_str(eb, i + 2, en - i - 2), line, flds, vars)
+                let _ = buf_free(eb)
+                if l.to_i64(0) != 0 || r.to_i64(0) != 0 {
+                    return "1"
+                }
+                return "0"
+            } else if depth == 0 && c == 38 && buf_get(eb, i + 1) == 38 {
+                let l = awk_eval_expr(buf_to_str(eb, 0, i), line, flds, vars)
+                let r = awk_eval_expr(buf_to_str(eb, i + 2, en - i - 2), line, flds, vars)
+                let _ = buf_free(eb)
+                if l.to_i64(0) != 0 && r.to_i64(0) != 0 {
+                    return "1"
+                }
+                return "0"
+            }
+        }
+        i = i + 1
+    }
+    depth = 0
+    in_q = 0
+    i = 0
+    while i < en {
+        let c = buf_get(eb, i)
+        if c == 34 {
+            in_q = 1 - in_q
+        } else if in_q == 0 {
+            if c == 40 {
+                depth = depth + 1
+            } else if c == 41 {
+                depth = depth - 1
+            } else if depth == 0 && i > 0 {
+                var op_len = 0
+                var op_id = 0
+                if i + 1 < en && c == 61 && buf_get(eb, i + 1) == 61 {
+                    op_len = 2
+                    op_id = 1
+                } else if i + 1 < en && c == 33 && buf_get(eb, i + 1) == 61 {
+                    op_len = 2
+                    op_id = 2
+                } else if i + 1 < en && c == 60 && buf_get(eb, i + 1) == 61 {
+                    op_len = 2
+                    op_id = 3
+                } else if i + 1 < en && c == 62 && buf_get(eb, i + 1) == 61 {
+                    op_len = 2
+                    op_id = 4
+                } else if c == 60 {
+                    op_len = 1
+                    op_id = 5
+                } else if c == 62 {
+                    op_len = 1
+                    op_id = 6
+                }
+                if op_len > 0 {
+                    let l = awk_eval_expr(buf_to_str(eb, 0, i), line, flds, vars)
+                    let r = awk_eval_expr(buf_to_str(eb, i + op_len, en - i - op_len), line, flds, vars)
+                    let _ = buf_free(eb)
+                    var ok = 0
+                    if awk_is_num_str(l) == 1 && awk_is_num_str(r) == 1 {
+                        let a = l.to_i64(0)
+                        let b = r.to_i64(0)
+                        if op_id == 1 && a == b {
+                            ok = 1
+                        } else if op_id == 2 && a != b {
+                            ok = 1
+                        } else if op_id == 3 && a <= b {
+                            ok = 1
+                        } else if op_id == 4 && a >= b {
+                            ok = 1
+                        } else if op_id == 5 && a < b {
+                            ok = 1
+                        } else if op_id == 6 && a > b {
+                            ok = 1
+                        }
+                    } else {
+                        if op_id == 1 && l.eq(r) == 1 {
+                            ok = 1
+                        } else if op_id == 2 && l.eq(r) == 0 {
+                            ok = 1
+                        }
+                    }
+                    if ok == 1 {
+                        return "1"
+                    }
+                    return "0"
+                }
+            }
+        }
+        i = i + 1
+    }
+    depth = 0
+    in_q = 0
+    i = en - 1
+    while i > 0 {
+        let c = buf_get(eb, i)
+        if c == 34 {
+            in_q = 1 - in_q
+        } else if in_q == 0 {
+            if c == 41 {
+                depth = depth + 1
+            } else if c == 40 {
+                depth = depth - 1
+            } else if depth == 0 && (c == 43 || c == 45) {
+                let l = awk_eval_expr(buf_to_str(eb, 0, i), line, flds, vars).to_i64(0)
+                let r = awk_eval_expr(buf_to_str(eb, i + 1, en - i - 1), line, flds, vars).to_i64(0)
+                let _ = buf_free(eb)
+                if c == 43 {
+                    return f"{l + r}"
+                }
+                return f"{l - r}"
+            }
+        }
+        i = i - 1
+    }
+    depth = 0
+    in_q = 0
+    i = en - 1
+    while i > 0 {
+        let c = buf_get(eb, i)
+        if c == 34 {
+            in_q = 1 - in_q
+        } else if in_q == 0 {
+            if c == 41 {
+                depth = depth + 1
+            } else if c == 40 {
+                depth = depth - 1
+            } else if depth == 0 && (c == 42 || c == 47 || c == 37) {
+                let l = awk_eval_expr(buf_to_str(eb, 0, i), line, flds, vars).to_i64(0)
+                let r = awk_eval_expr(buf_to_str(eb, i + 1, en - i - 1), line, flds, vars).to_i64(0)
+                let _ = buf_free(eb)
+                if c == 42 {
+                    return f"{l * r}"
+                }
+                if r == 0 {
+                    return "0"
+                }
+                if c == 47 {
+                    return f"{l / r}"
+                }
+                return f"{l % r}"
+            }
+        }
+        i = i - 1
+    }
+    let _ = buf_free(eb)
+    if expr.starts_with("$") == 1 {
+        let rest = expr.slice(1, expr.len())
+        let idx = awk_eval_expr(rest, line, flds, vars).to_i64(0)
+        if idx == 0 {
+            return line
+        }
+        if idx >= 1 && idx <= flds.len() {
+            return flds.get(idx - 1)
+        }
+        return ""
+    }
+    if expr.starts_with("length(") == 1 && expr.ends_with(")") == 1 {
+        let inner = expr.slice(7, expr.len() - 1).trim()
+        if inner.len() == 0 {
+            return f"{line.len()}"
+        }
+        return f"{awk_eval_expr(inner, line, flds, vars).len()}"
+    }
+    if expr.starts_with("tolower(") == 1 && expr.ends_with(")") == 1 {
+        return awk_eval_expr(expr.slice(8, expr.len() - 1), line, flds, vars).to_lower()
+    }
+    if expr.starts_with("toupper(") == 1 && expr.ends_with(")") == 1 {
+        return awk_eval_expr(expr.slice(8, expr.len() - 1), line, flds, vars).to_upper()
+    }
+    if awk_is_num_str(expr) == 1 {
+        return expr
+    }
+    let lb = expr.index_of("[")
+    if lb > 0 && expr.ends_with("]") == 1 {
+        let aname = expr.slice(0, lb).trim()
+        let kexpr = expr.slice(lb + 1, expr.len() - 1)
+        let kval = awk_eval_expr(kexpr, line, flds, vars)
+        return vars.get(f"{aname}::{kval}")
+    }
+    return vars.get(expr)
+}
+
+fn awk_exec_block(body: Str, line: Str, flds: StrVec, vars: StrMap) -> i64 {
+    let stmts = sed_split_cmds(body)
+    for raw_st in stmts {
+        let st = raw_st.trim()
+        if st.len() == 0 {
+            continue
+        }
+        if st.eq("print") == 1 {
+            let _ = stdout_write(f"{line}\n")
+        } else if st.starts_with("print ") == 1 {
+            let rest = st.slice(6, st.len()).trim()
+            let ofs = vars.get("OFS")
+            let parts = svec_new()
+            let rb = buf_from_str(rest)
+            let rn = buf_len(rb)
+            var pstart = 0
+            var depth = 0
+            var in_q = 0
+            var i = 0
+            while i < rn {
+                let c = buf_get(rb, i)
+                if c == 34 {
+                    in_q = 1 - in_q
+                } else if in_q == 0 {
+                    if c == 40 {
+                        depth = depth + 1
+                    } else if c == 41 {
+                        depth = depth - 1
+                    } else if depth == 0 && c == 44 {
+                        let _ = parts.push(awk_eval_expr(buf_to_str(rb, pstart, i - pstart), line, flds, vars))
+                        pstart = i + 1
+                    }
+                }
+                i = i + 1
+            }
+            if pstart < rn {
+                let _ = parts.push(awk_eval_expr(buf_to_str(rb, pstart, rn - pstart), line, flds, vars))
+            }
+            let _ = buf_free(rb)
+            let _ = stdout_write(f"{parts.join(ofs)}\n")
+        } else if st.ends_with("++") == 1 {
+            let vn = st.slice(0, st.len() - 2).trim()
+            let cur = vars.get(vn).to_i64(0)
+            let _ = vars.set(vn, f"{cur + 1}")
+        } else if st.ends_with("--") == 1 {
+            let vn = st.slice(0, st.len() - 2).trim()
+            let cur = vars.get(vn).to_i64(0)
+            let _ = vars.set(vn, f"{cur - 1}")
+        } else if st.contains("+=") == 1 {
+            let idx = st.index_of("+=")
+            let lhs = st.slice(0, idx).trim()
+            let rhs = awk_eval_expr(st.slice(idx + 2, st.len()), line, flds, vars).to_i64(0)
+            let key = awk_var_key(lhs, line, flds, vars)
+            let cur = vars.get(key).to_i64(0)
+            let _ = vars.set(key, f"{cur + rhs}")
+        } else if st.contains("-=") == 1 {
+            let idx = st.index_of("-=")
+            let lhs = st.slice(0, idx).trim()
+            let rhs = awk_eval_expr(st.slice(idx + 2, st.len()), line, flds, vars).to_i64(0)
+            let key = awk_var_key(lhs, line, flds, vars)
+            let cur = vars.get(key).to_i64(0)
+            let _ = vars.set(key, f"{cur - rhs}")
+        } else if st.contains("=") == 1 && st.contains("==") == 0 {
+            let idx = st.index_of("=")
+            let lhs = st.slice(0, idx).trim()
+            let rhs = awk_eval_expr(st.slice(idx + 1, st.len()), line, flds, vars)
+            let key = awk_var_key(lhs, line, flds, vars)
+            let _ = vars.set(key, rhs)
+        }
+    }
+    return 0
+}
+
+fn awk_var_key(lhs: Str, line: Str, flds: StrVec, vars: StrMap) -> Str {
+    let lb = lhs.index_of("[")
+    if lb > 0 && lhs.ends_with("]") == 1 {
+        let aname = lhs.slice(0, lb).trim()
+        let kval = awk_eval_expr(lhs.slice(lb + 1, lhs.len() - 1), line, flds, vars)
+        return f"{aname}::{kval}"
+    }
+    return lhs
+}
+
+pub fn tek_awk(args: StrVec) -> i64 {
+    var fs = " "
+    var prog = ""
+    let files = svec_new()
+    let vars = smap_new()
+    let _ = vars.set("OFS", " ")
+    let _ = vars.set("ORS", "\n")
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-F") == 1 && i + 1 < args.len() {
+            i = i + 1
+            fs = args.get(i)
+        } else if a.starts_with("-F") == 1 && a.len() > 2 {
+            fs = a.slice(2, a.len())
+        } else if a.eq("-v") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let kv = args.get(i)
+            let eq = kv.index_of("=")
+            if eq > 0 {
+                let _ = vars.set(kv.slice(0, eq), kv.slice(eq + 1, kv.len()))
+            }
+        } else if prog.len() == 0 && a.starts_with("-") == 0 {
+            prog = a
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    let _ = vars.set("FS", fs)
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let rule_pats = svec_new()
+    let rule_acts = svec_new()
+    let pb = buf_from_str(prog)
+    let pn = buf_len(pb)
+    var pos = 0
+    while pos < pn {
+        while pos < pn && (buf_get(pb, pos) == 32 || buf_get(pb, pos) == 9 || buf_get(pb, pos) == 10 || buf_get(pb, pos) == 59) {
+            pos = pos + 1
+        }
+        if pos >= pn {
+            break
+        }
+        let pat_st = pos
+        var in_q = 0
+        while pos < pn {
+            let c = buf_get(pb, pos)
+            if c == 34 {
+                in_q = 1 - in_q
+            } else if in_q == 0 && c == 123 {
+                break
+            }
+            pos = pos + 1
+        }
+        let pat = buf_to_str(pb, pat_st, pos - pat_st).trim()
+        var act = "print"
+        if pos < pn && buf_get(pb, pos) == 123 {
+            pos = pos + 1
+            let act_st = pos
+            var depth = 1
+            in_q = 0
+            while pos < pn && depth > 0 {
+                let c = buf_get(pb, pos)
+                if c == 34 {
+                    in_q = 1 - in_q
+                } else if in_q == 0 {
+                    if c == 123 {
+                        depth = depth + 1
+                    } else if c == 125 {
+                        depth = depth - 1
+                    }
+                }
+                if depth > 0 {
+                    pos = pos + 1
+                }
+            }
+            act = buf_to_str(pb, act_st, pos - act_st).trim()
+            if pos < pn {
+                pos = pos + 1
+            }
+        }
+        let _ = rule_pats.push(pat)
+        let _ = rule_acts.push(act)
+    }
+    let _ = buf_free(pb)
+    let empty_flds = svec_new()
+    var r = 0
+    while r < rule_pats.len() {
+        if rule_pats.get(r).eq("BEGIN") == 1 {
+            let _ = awk_exec_block(rule_acts.get(r), "", empty_flds, vars)
+        }
+        r = r + 1
+    }
+    var has_body_or_end = 0
+    r = 0
+    while r < rule_pats.len() {
+        if rule_pats.get(r).eq("BEGIN") == 0 {
+            has_body_or_end = 1
+        }
+        r = r + 1
+    }
+    if has_body_or_end == 1 {
+        if fs.eq(" ") == 1 && rule_pats.len() == 2 && rule_pats.get(1).eq("END") == 1 {
+            let p0 = rule_pats.get(0).trim()
+            let a0 = rule_acts.get(0).trim()
+            let a1 = rule_acts.get(1).trim()
+            let plus_eq = a0.index_of("+=")
+            if plus_eq > 0 && a1.starts_with("print ") == 1 {
+                let acc_v = a0.slice(0, plus_eq).trim()
+                let rhs_v = a0.slice(plus_eq + 2, a0.len()).trim()
+                let pr_v = a1.slice(6, a1.len()).trim()
+                if acc_v.eq(pr_v) == 1 && rhs_v.starts_with("$") == 1 && awk_is_num_str(rhs_v.slice(1, rhs_v.len())) == 1 {
+                    let sum_col = rhs_v.slice(1, rhs_v.len()).to_i64(0)
+                    var cmp_col = 0
+                    var cmp_op = 0
+                    var cmp_val = 0
+                    var can_fast = 0
+                    if p0.len() == 0 {
+                        can_fast = 1
+                    } else if p0.starts_with("$") == 1 {
+                        let pf = split_ws_fields(p0)
+                        if pf.len() == 3 && awk_is_num_str(pf.get(0).slice(1, pf.get(0).len())) == 1 && awk_is_num_str(pf.get(2)) == 1 {
+                            cmp_col = pf.get(0).slice(1, pf.get(0).len()).to_i64(0)
+                            cmp_val = pf.get(2).to_i64(0)
+                            let op_s = pf.get(1)
+                            if op_s.eq(">") == 1 {
+                                cmp_op = 1
+                                can_fast = 1
+                            } else if op_s.eq(">=") == 1 {
+                                cmp_op = 2
+                                can_fast = 1
+                            } else if op_s.eq("<") == 1 {
+                                cmp_op = 3
+                                can_fast = 1
+                            } else if op_s.eq("<=") == 1 {
+                                cmp_op = 4
+                                can_fast = 1
+                            } else if op_s.eq("==") == 1 {
+                                cmp_op = 5
+                                can_fast = 1
+                            } else if op_s.eq("!=") == 1 {
+                                cmp_op = 6
+                                can_fast = 1
+                            }
+                        }
+                    }
+                    if can_fast == 1 && sum_col >= 1 {
+                        var total = vars.get(acc_v).to_i64(0)
+                        var max_col = sum_col
+                        if cmp_col > max_col {
+                            max_col = cmp_col
+                        }
+                        for f in files {
+                            let b = buf_read_file(f)
+                            if b == 0 {
+                                continue
+                            }
+                            let n = buf_len(b)
+                            var pos = 0
+                            while pos < n {
+                                let nl = buf_find_byte(b, 10, pos)
+                                var lend = n
+                                if nl >= 0 {
+                                    lend = nl
+                                }
+                                var fi = 0
+                                var p = pos
+                                var cv_num = 0
+                                var sv_num = 0
+                                while p < lend && fi < max_col {
+                                    while p < lend && (buf_get(b, p) == 32 || buf_get(b, p) == 9) {
+                                        p = p + 1
+                                    }
+                                    if p >= lend {
+                                        break
+                                    }
+                                    let fs_st = p
+                                    while p < lend && buf_get(b, p) != 32 && buf_get(b, p) != 9 {
+                                        p = p + 1
+                                    }
+                                    fi = fi + 1
+                                    if fi == cmp_col || fi == sum_col {
+                                        var q = fs_st
+                                        var neg = 0
+                                        if q < p && buf_get(b, q) == 45 {
+                                            neg = 1
+                                            q = q + 1
+                                        }
+                                        var num = 0
+                                        while q < p {
+                                            let d = buf_get(b, q) - 48
+                                            if d < 0 || d > 9 {
+                                                break
+                                            }
+                                            num = num * 10 + d
+                                            q = q + 1
+                                        }
+                                        if neg == 1 {
+                                            num = 0 - num
+                                        }
+                                        if fi == cmp_col {
+                                            cv_num = num
+                                        }
+                                        if fi == sum_col {
+                                            sv_num = num
+                                        }
+                                    }
+                                }
+                                var pass = 0
+                                if cmp_op == 0 {
+                                    pass = 1
+                                } else if cmp_op == 1 && cv_num > cmp_val {
+                                    pass = 1
+                                } else if cmp_op == 2 && cv_num >= cmp_val {
+                                    pass = 1
+                                } else if cmp_op == 3 && cv_num < cmp_val {
+                                    pass = 1
+                                } else if cmp_op == 4 && cv_num <= cmp_val {
+                                    pass = 1
+                                } else if cmp_op == 5 && cv_num == cmp_val {
+                                    pass = 1
+                                } else if cmp_op == 6 && cv_num != cmp_val {
+                                    pass = 1
+                                }
+                                if pass == 1 {
+                                    total = total + sv_num
+                                }
+                                if nl >= 0 {
+                                    pos = nl + 1
+                                } else {
+                                    pos = n
+                                }
+                            }
+                            let _ = buf_free(b)
+                        }
+                        let _ = stdout_write(f"{total}\n")
+                        let _ = stdout_flush()
+                        return 0
+                    }
+                }
+            }
+        }
+        var nr = 0
+        for f in files {
+            let lines = io_read_lines(f)
+            var fnr = 0
+            for line in lines {
+                nr = nr + 1
+                fnr = fnr + 1
+                let flds = awk_split_fields(line, fs)
+                let _ = vars.set("NR", f"{nr}")
+                let _ = vars.set("FNR", f"{fnr}")
+                let _ = vars.set("NF", f"{flds.len()}")
+                r = 0
+                while r < rule_pats.len() {
+                    let rp = rule_pats.get(r)
+                    if rp.eq("BEGIN") == 0 && rp.eq("END") == 0 {
+                        var match_ok = 1
+                        if rp.len() > 0 {
+                            if rp.starts_with("/") == 1 && rp.ends_with("/") == 1 && rp.len() >= 2 {
+                                match_ok = sed_match_pat(line, rp.slice(1, rp.len() - 1), 0)
+                            } else {
+                                let cv = awk_eval_expr(rp, line, flds, vars)
+                                match_ok = 0
+                                if cv.len() > 0 && cv.eq("0") == 0 {
+                                    match_ok = 1
+                                }
+                            }
+                        }
+                        if match_ok == 1 {
+                            let _ = awk_exec_block(rule_acts.get(r), line, flds, vars)
+                        }
+                    }
+                    r = r + 1
+                }
+            }
+        }
+        r = 0
+        while r < rule_pats.len() {
+            if rule_pats.get(r).eq("END") == 1 {
+                let _ = awk_exec_block(rule_acts.get(r), "", empty_flds, vars)
+            }
+            r = r + 1
+        }
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+fn jq_new_node(dom: i64, strs: StrVec, kind: i64, text: Str) -> i64 {
+    let kinds = arr_get(dom, 0)
+    let fch = arr_get(dom, 1)
+    let clen = arr_get(dom, 2)
+    let id = arr_len(kinds)
+    let _ = arr_push(kinds, kind)
+    let _ = arr_push(fch, 0)
+    let _ = arr_push(clen, 0)
+    let _ = strs.push(text)
+    return id
+}
+
+fn jq_skip_ws(b: i64, n: i64, p: i64) -> i64 {
+    var i = p
+    while i < n {
+        let c = buf_get(b, i)
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    return i
+}
+
+fn jq_parse_str_lit(b: i64, n: i64, pos_arr: i64) -> Str {
+    var i = arr_get(pos_arr, 0)
+    if i >= n || buf_get(b, i) != 34 {
+        return ""
+    }
+    i = i + 1
+    let st = i
+    var has_esc = 0
+    while i < n {
+        let c = buf_get(b, i)
+        if c == 34 {
+            let _ = arr_set(pos_arr, 0, i + 1)
+            return buf_to_str(b, st, i - st)
+        }
+        if c == 92 {
+            has_esc = 1
+            break
+        }
+        i = i + 1
+    }
+    if has_esc == 0 {
+        let _ = arr_set(pos_arr, 0, i)
+        return buf_to_str(b, st, i - st)
+    }
+    let out = buf_new(64)
+    let _ = buf_push_buf(out, b, st, i - st)
+    while i < n {
+        let c = buf_get(b, i)
+        if c == 34 {
+            i = i + 1
+            break
+        }
+        if c == 92 && i + 1 < n {
+            let nx = buf_get(b, i + 1)
+            if nx == 110 {
+                let _ = buf_push(out, 10)
+            } else if nx == 114 {
+                let _ = buf_push(out, 13)
+            } else if nx == 116 {
+                let _ = buf_push(out, 9)
+            } else if nx == 34 {
+                let _ = buf_push(out, 34)
+            } else if nx == 92 {
+                let _ = buf_push(out, 92)
+            } else if nx == 47 {
+                let _ = buf_push(out, 47)
+            } else {
+                let _ = buf_push(out, nx)
+            }
+            i = i + 2
+        } else {
+            let _ = buf_push(out, c)
+            i = i + 1
+        }
+    }
+    let _ = arr_set(pos_arr, 0, i)
+    let res = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    return res
+}
+
+fn jq_parse_val_depth(b: i64, n: i64, pos_arr: i64, dom: i64, strs: StrVec, keys: StrVec, depth: i64) -> i64 {
+    if depth > 256 {
+        return -1
+    }
+    var i = jq_skip_ws(b, n, arr_get(pos_arr, 0))
+    let _ = arr_set(pos_arr, 0, i)
+    if i >= n {
+        return -1
+    }
+    let c = buf_get(b, i)
+    if c == 110 && i + 4 <= n && buf_get(b, i + 1) == 117 && buf_get(b, i + 2) == 108 && buf_get(b, i + 3) == 108 {
+        let _ = arr_set(pos_arr, 0, i + 4)
+        return jq_new_node(dom, strs, 0, "null")
+    }
+    if c == 102 && i + 5 <= n && buf_get(b, i + 1) == 97 && buf_get(b, i + 2) == 108 && buf_get(b, i + 3) == 115 && buf_get(b, i + 4) == 101 {
+        let _ = arr_set(pos_arr, 0, i + 5)
+        return jq_new_node(dom, strs, 1, "false")
+    }
+    if c == 116 && i + 4 <= n && buf_get(b, i + 1) == 114 && buf_get(b, i + 2) == 117 && buf_get(b, i + 3) == 101 {
+        let _ = arr_set(pos_arr, 0, i + 4)
+        return jq_new_node(dom, strs, 2, "true")
+    }
+    if c == 34 {
+        let s = jq_parse_str_lit(b, n, pos_arr)
+        return jq_new_node(dom, strs, 4, s)
+    }
+    if c == 91 {
+        let _ = arr_set(pos_arr, 0, i + 1)
+        let tmp_ids = arr_new(8)
+        i = jq_skip_ws(b, n, arr_get(pos_arr, 0))
+        let _ = arr_set(pos_arr, 0, i)
+        if i < n && buf_get(b, i) == 93 {
+            let _ = arr_set(pos_arr, 0, i + 1)
+        } else {
+            while true {
+                let cid = jq_parse_val_depth(b, n, pos_arr, dom, strs, keys, depth + 1)
+                if cid < 0 {
+                    break
+                }
+                let _ = arr_push(tmp_ids, cid)
+                i = jq_skip_ws(b, n, arr_get(pos_arr, 0))
+                let _ = arr_set(pos_arr, 0, i)
+                if i < n && buf_get(b, i) == 44 {
+                    let _ = arr_set(pos_arr, 0, i + 1)
+                } else {
+                    if i < n && buf_get(b, i) == 93 {
+                        let _ = arr_set(pos_arr, 0, i + 1)
+                    }
+                    break
+                }
+            }
+        }
+        let nid = jq_new_node(dom, strs, 5, "")
+        let child_ids = arr_get(dom, 3)
+        let start = arr_len(child_ids)
+        let cnt = arr_len(tmp_ids)
+        var k = 0
+        while k < cnt {
+            let _ = arr_push(child_ids, arr_get(tmp_ids, k))
+            let _ = keys.push("")
+            k = k + 1
+        }
+        let _ = arr_set(arr_get(dom, 1), nid, start)
+        let _ = arr_set(arr_get(dom, 2), nid, cnt)
+        let _ = arr_free(tmp_ids)
+        return nid
+    }
+    if c == 123 {
+        let _ = arr_set(pos_arr, 0, i + 1)
+        let tmp_ids = arr_new(8)
+        let tmp_keys = svec_new()
+        i = jq_skip_ws(b, n, arr_get(pos_arr, 0))
+        let _ = arr_set(pos_arr, 0, i)
+        if i < n && buf_get(b, i) == 125 {
+            let _ = arr_set(pos_arr, 0, i + 1)
+        } else {
+            while true {
+                i = jq_skip_ws(b, n, arr_get(pos_arr, 0))
+                let _ = arr_set(pos_arr, 0, i)
+                if i >= n || buf_get(b, i) != 34 {
+                    break
+                }
+                let kstr = jq_parse_str_lit(b, n, pos_arr)
+                i = jq_skip_ws(b, n, arr_get(pos_arr, 0))
+                if i < n && buf_get(b, i) == 58 {
+                    i = i + 1
+                }
+                let _ = arr_set(pos_arr, 0, i)
+                let vid = jq_parse_val_depth(b, n, pos_arr, dom, strs, keys, depth + 1)
+                if vid < 0 {
+                    break
+                }
+                let _ = tmp_keys.push(kstr)
+                let _ = arr_push(tmp_ids, vid)
+                i = jq_skip_ws(b, n, arr_get(pos_arr, 0))
+                let _ = arr_set(pos_arr, 0, i)
+                if i < n && buf_get(b, i) == 44 {
+                    let _ = arr_set(pos_arr, 0, i + 1)
+                } else {
+                    if i < n && buf_get(b, i) == 125 {
+                        let _ = arr_set(pos_arr, 0, i + 1)
+                    }
+                    break
+                }
+            }
+        }
+        let nid = jq_new_node(dom, strs, 6, "")
+        let child_ids = arr_get(dom, 3)
+        let start = arr_len(child_ids)
+        let cnt = arr_len(tmp_ids)
+        var k = 0
+        while k < cnt {
+            let _ = arr_push(child_ids, arr_get(tmp_ids, k))
+            let _ = keys.push(tmp_keys.get(k))
+            k = k + 1
+        }
+        let _ = arr_set(arr_get(dom, 1), nid, start)
+        let _ = arr_set(arr_get(dom, 2), nid, cnt)
+        let _ = arr_free(tmp_ids)
+        return nid
+    }
+    let st = i
+    if c == 45 {
+        i = i + 1
+    }
+    while i < n {
+        let nc = buf_get(b, i)
+        if nc >= 48 && nc <= 57 || nc == 46 || nc == 101 || nc == 69 || nc == 43 || nc == 45 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if i > st {
+        let _ = arr_set(pos_arr, 0, i)
+        return jq_new_node(dom, strs, 3, buf_to_str(b, st, i - st))
+    }
+    return -1
+}
+
+fn jq_parse_val(b: i64, n: i64, pos_arr: i64, dom: i64, strs: StrVec, keys: StrVec) -> i64 {
+    return jq_parse_val_depth(b, n, pos_arr, dom, strs, keys, 0)
+}
+
+fn jq_push_escaped_str(out: i64, s: Str) -> i64 {
+    let _ = buf_push(out, 34)
+    let sb = buf_from_str(s)
+    let sn = buf_len(sb)
+    var i = 0
+    while i < sn {
+        let c = buf_get(sb, i)
+        if c == 34 {
+            let _ = buf_push(out, 92)
+            let _ = buf_push(out, 34)
+        } else if c == 92 {
+            let _ = buf_push(out, 92)
+            let _ = buf_push(out, 92)
+        } else if c == 10 {
+            let _ = buf_push(out, 92)
+            let _ = buf_push(out, 110)
+        } else if c == 13 {
+            let _ = buf_push(out, 92)
+            let _ = buf_push(out, 114)
+        } else if c == 9 {
+            let _ = buf_push(out, 92)
+            let _ = buf_push(out, 116)
+        } else {
+            let _ = buf_push(out, c)
+        }
+        i = i + 1
+    }
+    let _ = buf_push(out, 34)
+    let _ = buf_free(sb)
+    return 0
+}
+
+fn jq_indent(out: i64, depth: i64) -> i64 {
+    var k = 0
+    while k < depth * 2 {
+        let _ = buf_push(out, 32)
+        k = k + 1
+    }
+    return 0
+}
+
+fn jq_format_node(out: i64, nid: i64, dom: i64, strs: StrVec, keys: StrVec, compact: i64, sort_k: i64, depth: i64) -> i64 {
+    if depth > 256 {
+        let _ = buf_push_str(out, "null")
+        return 0
+    }
+    let kind = arr_get(arr_get(dom, 0), nid)
+    if kind == 0 {
+        let _ = buf_push_str(out, "null")
+        return 0
+    }
+    if kind == 1 {
+        let _ = buf_push_str(out, "false")
+        return 0
+    }
+    if kind == 2 {
+        let _ = buf_push_str(out, "true")
+        return 0
+    }
+    if kind == 3 {
+        let _ = buf_push_str(out, strs.get(nid))
+        return 0
+    }
+    if kind == 4 {
+        let _ = jq_push_escaped_str(out, strs.get(nid))
+        return 0
+    }
+    let start = arr_get(arr_get(dom, 1), nid)
+    let cnt = arr_get(arr_get(dom, 2), nid)
+    let child_ids = arr_get(dom, 3)
+    if kind == 5 {
+        if cnt == 0 {
+            let _ = buf_push_str(out, "[]")
+            return 0
+        }
+        let _ = buf_push(out, 91)
+        var i = 0
+        while i < cnt {
+            if i > 0 {
+                let _ = buf_push(out, 44)
+            }
+            if compact == 0 {
+                let _ = buf_push(out, 10)
+                let _ = jq_indent(out, depth + 1)
+            }
+            let _ = jq_format_node(out, arr_get(child_ids, start + i), dom, strs, keys, compact, sort_k, depth + 1)
+            i = i + 1
+        }
+        if compact == 0 {
+            let _ = buf_push(out, 10)
+            let _ = jq_indent(out, depth)
+        }
+        let _ = buf_push(out, 93)
+        return 0
+    }
+    if cnt == 0 {
+        let _ = buf_push_str(out, "{}")
+        return 0
+    }
+    let ord = arr_new(cnt)
+    var i = 0
+    while i < cnt {
+        let _ = arr_push(ord, i)
+        i = i + 1
+    }
+    if sort_k == 1 && cnt > 1 {
+        var a = 1
+        while a < cnt {
+            let cur_idx = arr_get(ord, a)
+            let cur_k = keys.get(start + cur_idx)
+            var b = a - 1
+            while b >= 0 {
+                let bk = keys.get(start + arr_get(ord, b))
+                let b1 = buf_from_str(bk)
+                let b2 = buf_from_str(cur_k)
+                var ml = buf_len(b1)
+                if buf_len(b2) < ml {
+                    ml = buf_len(b2)
+                }
+                var cmp = buf_cmp(b1, 0, b2, 0, ml)
+                if cmp == 0 {
+                    cmp = buf_len(b1) - buf_len(b2)
+                }
+                let _ = buf_free(b1)
+                let _ = buf_free(b2)
+                if cmp <= 0 {
+                    break
+                }
+                let _ = arr_set(ord, b + 1, arr_get(ord, b))
+                b = b - 1
+            }
+            let _ = arr_set(ord, b + 1, cur_idx)
+            a = a + 1
+        }
+    }
+    let _ = buf_push(out, 123)
+    i = 0
+    while i < cnt {
+        let idx = arr_get(ord, i)
+        if i > 0 {
+            let _ = buf_push(out, 44)
+        }
+        if compact == 0 {
+            let _ = buf_push(out, 10)
+            let _ = jq_indent(out, depth + 1)
+        }
+        let _ = jq_push_escaped_str(out, keys.get(start + idx))
+        let _ = buf_push(out, 58)
+        if compact == 0 {
+            let _ = buf_push(out, 32)
+        }
+        let _ = jq_format_node(out, arr_get(child_ids, start + idx), dom, strs, keys, compact, sort_k, depth + 1)
+        i = i + 1
+    }
+    if compact == 0 {
+        let _ = buf_push(out, 10)
+        let _ = jq_indent(out, depth)
+    }
+    let _ = buf_push(out, 125)
+    let _ = arr_free(ord)
+    return 0
+}
+
+fn jq_is_truthy(nid: i64, dom: i64) -> i64 {
+    let k = arr_get(arr_get(dom, 0), nid)
+    if k == 0 || k == 1 {
+        return 0
+    }
+    return 1
+}
+
+fn jq_find_top_level(expr: Str, ch1: i64, ch2: i64, from_right: i64) -> i64 {
+    let n = expr.len()
+    var depth = 0
+    var in_q = 0
+    var res = -1
+    var i = 0
+    while i < n {
+        let c = expr.byte_at(i)
+        if c == 92 && in_q == 1 {
+            i = i + 2
+            continue
+        }
+        if c == 34 {
+            in_q = 1 - in_q
+        } else if in_q == 0 {
+            if c == 40 || c == 91 || c == 123 {
+                depth = depth + 1
+            } else if c == 41 || c == 93 || c == 125 {
+                depth = depth - 1
+            } else if depth == 0 {
+                if ch2 == 0 {
+                    if c == ch1 {
+                        res = i
+                        if from_right == 0 {
+                            break
+                        }
+                    }
+                } else if i + 1 < n && c == ch1 && expr.byte_at(i + 1) == ch2 {
+                    res = i
+                    if from_right == 0 {
+                        break
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return res
+}
+
+fn jq_obj_lookup(nid: i64, fname: Str, dom: i64, keys: StrVec) -> i64 {
+    if arr_get(arr_get(dom, 0), nid) != 6 {
+        return -1
+    }
+    let start = arr_get(arr_get(dom, 1), nid)
+    let cnt = arr_get(arr_get(dom, 2), nid)
+    let child_ids = arr_get(dom, 3)
+    var j = 0
+    while j < cnt {
+        if keys.get(start + j).eq(fname) == 1 {
+            return arr_get(child_ids, start + j)
+        }
+        j = j + 1
+    }
+    return -1
+}
+
+fn jq_is_simple_field(expr: Str) -> i64 {
+    let n = expr.len()
+    if n < 2 || expr.byte_at(0) != 46 {
+        return 0
+    }
+    var i = 1
+    while i < n {
+        let c = expr.byte_at(i)
+        let ok = c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95
+        if ok == false {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn jq_eval(raw: Str, nid: i64, dom: i64, strs: StrVec, keys: StrVec, vars: StrMap) -> i64 {
+    return jq_eval_depth(raw, nid, dom, strs, keys, vars, 0)
+}
+
+fn jq_eval_depth(raw: Str, nid: i64, dom: i64, strs: StrVec, keys: StrVec, vars: StrMap, depth: i64) -> i64 {
+    let expr = raw.trim()
+    let out = arr_new(4)
+    if depth > 128 {
+        return out
+    }
+    if expr.len() == 0 || expr.eq(".") == 1 {
+        let _ = arr_push(out, nid)
+        return out
+    }
+    if jq_is_simple_field(expr) == 1 {
+        let f = jq_obj_lookup(nid, expr.slice(1, expr.len()), dom, keys)
+        if f >= 0 {
+            let _ = arr_push(out, f)
+        } else {
+            let _ = arr_push(out, jq_new_node(dom, strs, 0, "null"))
+        }
+        return out
+    }
+    let pipe_p = jq_find_top_level(expr, 124, 0, 0)
+    if pipe_p >= 0 {
+        let lhs = jq_eval_depth(expr.slice(0, pipe_p), nid, dom, strs, keys, vars, depth + 1)
+        let rhs_s = expr.slice(pipe_p + 1, expr.len()).trim()
+        if jq_is_simple_field(rhs_s) == 1 {
+            let fname = rhs_s.slice(1, rhs_s.len())
+            var i = 0
+            while i < arr_len(lhs) {
+                let f = jq_obj_lookup(arr_get(lhs, i), fname, dom, keys)
+                if f >= 0 {
+                    let _ = arr_push(out, f)
+                } else {
+                    let _ = arr_push(out, jq_new_node(dom, strs, 0, "null"))
+                }
+                i = i + 1
+            }
+            let _ = arr_free(lhs)
+            return out
+        }
+        if rhs_s.starts_with("select(") == 1 {
+            let next_pipe = jq_find_top_level(rhs_s, 124, 0, 0)
+            var sel_part = rhs_s
+            var tail_part = ""
+            if next_pipe > 0 {
+                sel_part = rhs_s.slice(0, next_pipe).trim()
+                tail_part = rhs_s.slice(next_pipe + 1, rhs_s.len()).trim()
+            }
+            if sel_part.ends_with(")") == 1 {
+                let cond = sel_part.slice(7, sel_part.len() - 1).trim()
+                let cf = split_ws_fields(cond)
+                if cf.len() == 3 && jq_is_simple_field(cf.get(0)) == 1 && awk_is_num_str(cf.get(2)) == 1 {
+                    let sfield = cf.get(0).slice(1, cf.get(0).len())
+                    let sop_s = cf.get(1)
+                    let sval = cf.get(2).to_i64(0)
+                    var sop = 0
+                    if sop_s.eq(">") == 1 {
+                        sop = 1
+                    } else if sop_s.eq(">=") == 1 {
+                        sop = 2
+                    } else if sop_s.eq("<") == 1 {
+                        sop = 3
+                    } else if sop_s.eq("<=") == 1 {
+                        sop = 4
+                    } else if sop_s.eq("==") == 1 {
+                        sop = 5
+                    } else if sop_s.eq("!=") == 1 {
+                        sop = 6
+                    }
+                    if sop > 0 {
+                        let tail_simple = jq_is_simple_field(tail_part)
+                        var tail_fname = ""
+                        if tail_simple == 1 {
+                            tail_fname = tail_part.slice(1, tail_part.len())
+                        }
+                        var i = 0
+                        while i < arr_len(lhs) {
+                            let elem = arr_get(lhs, i)
+                            let fv = jq_obj_lookup(elem, sfield, dom, keys)
+                            if fv >= 0 && arr_get(arr_get(dom, 0), fv) == 3 {
+                                let num = strs.get(fv).to_i64(0)
+                                var pass = 0
+                                if sop == 1 && num > sval {
+                                    pass = 1
+                                } else if sop == 2 && num >= sval {
+                                    pass = 1
+                                } else if sop == 3 && num < sval {
+                                    pass = 1
+                                } else if sop == 4 && num <= sval {
+                                    pass = 1
+                                } else if sop == 5 && num == sval {
+                                    pass = 1
+                                } else if sop == 6 && num != sval {
+                                    pass = 1
+                                }
+                                if pass == 1 {
+                                    if tail_part.len() == 0 {
+                                        let _ = arr_push(out, elem)
+                                    } else if tail_simple == 1 {
+                                        let tf = jq_obj_lookup(elem, tail_fname, dom, keys)
+                                        if tf >= 0 {
+                                            let _ = arr_push(out, tf)
+                                        } else {
+                                            let _ = arr_push(out, jq_new_node(dom, strs, 0, "null"))
+                                        }
+                                    } else {
+                                        let sub = jq_eval_depth(tail_part, elem, dom, strs, keys, vars, depth + 1)
+                                        var j = 0
+                                        while j < arr_len(sub) {
+                                            let _ = arr_push(out, arr_get(sub, j))
+                                            j = j + 1
+                                        }
+                                        let _ = arr_free(sub)
+                                    }
+                                }
+                            }
+                            i = i + 1
+                        }
+                        let _ = arr_free(lhs)
+                        return out
+                    }
+                }
+            }
+        }
+        var i = 0
+        while i < arr_len(lhs) {
+            let sub = jq_eval_depth(rhs_s, arr_get(lhs, i), dom, strs, keys, vars, depth + 1)
+            var j = 0
+            while j < arr_len(sub) {
+                let _ = arr_push(out, arr_get(sub, j))
+                j = j + 1
+            }
+            let _ = arr_free(sub)
+            i = i + 1
+        }
+        let _ = arr_free(lhs)
+        return out
+    }
+    let com_p = jq_find_top_level(expr, 44, 0, 0)
+    if com_p >= 0 {
+        let lhs = jq_eval_depth(expr.slice(0, com_p), nid, dom, strs, keys, vars, depth + 1)
+        let rhs = jq_eval_depth(expr.slice(com_p + 1, expr.len()), nid, dom, strs, keys, vars, depth + 1)
+        var i = 0
+        while i < arr_len(lhs) {
+            let _ = arr_push(out, arr_get(lhs, i))
+            i = i + 1
+        }
+        i = 0
+        while i < arr_len(rhs) {
+            let _ = arr_push(out, arr_get(rhs, i))
+            i = i + 1
+        }
+        let _ = arr_free(lhs)
+        let _ = arr_free(rhs)
+        return out
+    }
+    let alt_p = jq_find_top_level(expr, 47, 47, 0)
+    if alt_p >= 0 {
+        let lhs = jq_eval_depth(expr.slice(0, alt_p), nid, dom, strs, keys, vars, depth + 1)
+        var any_truthy = 0
+        var i = 0
+        while i < arr_len(lhs) {
+            let v = arr_get(lhs, i)
+            if jq_is_truthy(v, dom) == 1 {
+                let _ = arr_push(out, v)
+                any_truthy = 1
+            }
+            i = i + 1
+        }
+        let _ = arr_free(lhs)
+        if any_truthy == 1 {
+            return out
+        }
+        let _ = arr_free(out)
+        return jq_eval_depth(expr.slice(alt_p + 2, expr.len()), nid, dom, strs, keys, vars, depth + 1)
+    }
+    let eq_p = jq_find_top_level(expr, 61, 61, 0)
+    let ne_p = jq_find_top_level(expr, 33, 61, 0)
+    let le_p = jq_find_top_level(expr, 60, 61, 0)
+    let ge_p = jq_find_top_level(expr, 62, 61, 0)
+    let lt_p = jq_find_top_level(expr, 60, 0, 0)
+    let gt_p = jq_find_top_level(expr, 62, 0, 0)
+    var cmp_p = -1
+    var cmp_len = 0
+    var cmp_op = 0
+    if eq_p > 0 {
+        cmp_p = eq_p
+        cmp_len = 2
+        cmp_op = 1
+    } else if ne_p > 0 {
+        cmp_p = ne_p
+        cmp_len = 2
+        cmp_op = 2
+    } else if le_p > 0 {
+        cmp_p = le_p
+        cmp_len = 2
+        cmp_op = 3
+    } else if ge_p > 0 {
+        cmp_p = ge_p
+        cmp_len = 2
+        cmp_op = 4
+    } else if lt_p > 0 {
+        cmp_p = lt_p
+        cmp_len = 1
+        cmp_op = 5
+    } else if gt_p > 0 {
+        cmp_p = gt_p
+        cmp_len = 1
+        cmp_op = 6
+    }
+    if cmp_p > 0 {
+        let l_arr = jq_eval_depth(expr.slice(0, cmp_p), nid, dom, strs, keys, vars, depth + 1)
+        let r_arr = jq_eval_depth(expr.slice(cmp_p + cmp_len, expr.len()), nid, dom, strs, keys, vars, depth + 1)
+        if arr_len(l_arr) > 0 && arr_len(r_arr) > 0 {
+            let lv = arr_get(l_arr, 0)
+            let rv = arr_get(r_arr, 0)
+            let lk = arr_get(arr_get(dom, 0), lv)
+            let rk = arr_get(arr_get(dom, 0), rv)
+            var ok = 0
+            if lk == 3 && rk == 3 {
+                let a = strs.get(lv).to_i64(0)
+                let b = strs.get(rv).to_i64(0)
+                if cmp_op == 1 && a == b {
+                    ok = 1
+                } else if cmp_op == 2 && a != b {
+                    ok = 1
+                } else if cmp_op == 3 && a <= b {
+                    ok = 1
+                } else if cmp_op == 4 && a >= b {
+                    ok = 1
+                } else if cmp_op == 5 && a < b {
+                    ok = 1
+                } else if cmp_op == 6 && a > b {
+                    ok = 1
+                }
+            } else if lk == rk {
+                let eq = strs.get(lv).eq(strs.get(rv))
+                if cmp_op == 1 && eq == 1 {
+                    ok = 1
+                } else if cmp_op == 2 && eq == 0 {
+                    ok = 1
+                }
+            } else if cmp_op == 2 {
+                ok = 1
+            }
+            if ok == 1 {
+                let _ = arr_push(out, jq_new_node(dom, strs, 2, "true"))
+            } else {
+                let _ = arr_push(out, jq_new_node(dom, strs, 1, "false"))
+            }
+        }
+        let _ = arr_free(l_arr)
+        let _ = arr_free(r_arr)
+        return out
+    }
+    let add_p = jq_find_top_level(expr, 43, 0, 1)
+    let sub_p = jq_find_top_level(expr, 45, 0, 1)
+    if add_p > 0 || sub_p > 0 {
+        var op_p = add_p
+        var is_add = 1
+        if sub_p > op_p {
+            op_p = sub_p
+            is_add = 0
+        }
+        let l_arr = jq_eval_depth(expr.slice(0, op_p), nid, dom, strs, keys, vars, depth + 1)
+        let r_arr = jq_eval_depth(expr.slice(op_p + 1, expr.len()), nid, dom, strs, keys, vars, depth + 1)
+        if arr_len(l_arr) > 0 && arr_len(r_arr) > 0 {
+            let lv = arr_get(l_arr, 0)
+            let rv = arr_get(r_arr, 0)
+            let lk = arr_get(arr_get(dom, 0), lv)
+            let rk = arr_get(arr_get(dom, 0), rv)
+            if is_add == 1 && lk == 4 && rk == 4 {
+                let _ = arr_push(out, jq_new_node(dom, strs, 4, f"{strs.get(lv)}{strs.get(rv)}"))
+            } else {
+                let a = strs.get(lv).to_i64(0)
+                let b = strs.get(rv).to_i64(0)
+                var v = a - b
+                if is_add == 1 {
+                    v = a + b
+                }
+                let _ = arr_push(out, jq_new_node(dom, strs, 3, f"{v}"))
+            }
+        }
+        let _ = arr_free(l_arr)
+        let _ = arr_free(r_arr)
+        return out
+    }
+    let mul_p = jq_find_top_level(expr, 42, 0, 1)
+    let div_p = jq_find_top_level(expr, 47, 0, 1)
+    let mod_p = jq_find_top_level(expr, 37, 0, 1)
+    if mul_p > 0 || div_p > 0 || mod_p > 0 {
+        var op_p = mul_p
+        var op_k = 0
+        if div_p > op_p {
+            op_p = div_p
+            op_k = 1
+        }
+        if mod_p > op_p {
+            op_p = mod_p
+            op_k = 2
+        }
+        let l_arr = jq_eval_depth(expr.slice(0, op_p), nid, dom, strs, keys, vars, depth + 1)
+        let r_arr = jq_eval_depth(expr.slice(op_p + 1, expr.len()), nid, dom, strs, keys, vars, depth + 1)
+        if arr_len(l_arr) > 0 && arr_len(r_arr) > 0 {
+            let a = strs.get(arr_get(l_arr, 0)).to_i64(0)
+            let b = strs.get(arr_get(r_arr, 0)).to_i64(0)
+            var v = 0
+            if op_k == 0 {
+                v = a * b
+            } else if b != 0 && op_k == 1 {
+                v = a / b
+            } else if b != 0 {
+                v = a % b
+            }
+            let _ = arr_push(out, jq_new_node(dom, strs, 3, f"{v}"))
+        }
+        let _ = arr_free(l_arr)
+        let _ = arr_free(r_arr)
+        return out
+    }
+    if expr.starts_with("(") == 1 && expr.ends_with(")") == 1 {
+        let _ = arr_free(out)
+        return jq_eval_depth(expr.slice(1, expr.len() - 1), nid, dom, strs, keys, vars, depth + 1)
+    }
+    if expr.starts_with("[") == 1 && expr.ends_with("]") == 1 {
+        let inner = expr.slice(1, expr.len() - 1).trim()
+        let items = arr_new(8)
+        if inner.len() > 0 {
+            let sub = jq_eval_depth(inner, nid, dom, strs, keys, vars, depth + 1)
+            var i = 0
+            while i < arr_len(sub) {
+                let _ = arr_push(items, arr_get(sub, i))
+                i = i + 1
+            }
+            let _ = arr_free(sub)
+        }
+        let aid = jq_new_node(dom, strs, 5, "")
+        let child_ids = arr_get(dom, 3)
+        let start = arr_len(child_ids)
+        var i = 0
+        while i < arr_len(items) {
+            let _ = arr_push(child_ids, arr_get(items, i))
+            let _ = keys.push("")
+            i = i + 1
+        }
+        let _ = arr_set(arr_get(dom, 1), aid, start)
+        let _ = arr_set(arr_get(dom, 2), aid, arr_len(items))
+        let _ = arr_free(items)
+        let _ = arr_push(out, aid)
+        return out
+    }
+    if expr.starts_with("{") == 1 && expr.ends_with("}") == 1 {
+        let inner = expr.slice(1, expr.len() - 1).trim()
+        let tmp_ids = arr_new(8)
+        let tmp_keys = svec_new()
+        if inner.len() > 0 {
+            let ib = buf_from_str(inner)
+            let in_len = buf_len(ib)
+            var ps = 0
+            var bdepth = 0
+            var in_q = 0
+            var i = 0
+            while i <= in_len {
+                var split_now = 0
+                if i == in_len {
+                    split_now = 1
+                } else {
+                    let c = buf_get(ib, i)
+                    if c == 34 {
+                        in_q = 1 - in_q
+                    } else if in_q == 0 {
+                        if c == 40 || c == 91 || c == 123 {
+                            bdepth = bdepth + 1
+                        } else if c == 41 || c == 93 || c == 125 {
+                            bdepth = bdepth - 1
+                        } else if bdepth == 0 && c == 44 {
+                            split_now = 1
+                        }
+                    }
+                }
+                if split_now == 1 {
+                    let pair = buf_to_str(ib, ps, i - ps).trim()
+                    if pair.len() > 0 {
+                        let col = jq_find_top_level(pair, 58, 0, 0)
+                        if col > 0 {
+                            var kname = pair.slice(0, col).trim()
+                            if kname.len() >= 2 && kname.starts_with("\"") == 1 && kname.ends_with("\"") == 1 {
+                                kname = kname.slice(1, kname.len() - 1)
+                            }
+                            let val_arr = jq_eval_depth(pair.slice(col + 1, pair.len()), nid, dom, strs, keys, vars, depth + 1)
+                            if arr_len(val_arr) > 0 {
+                                let _ = tmp_keys.push(kname)
+                                let _ = arr_push(tmp_ids, arr_get(val_arr, 0))
+                            }
+                            let _ = arr_free(val_arr)
+                        }
+                    }
+                    ps = i + 1
+                }
+                i = i + 1
+            }
+            let _ = buf_free(ib)
+        }
+        let oid = jq_new_node(dom, strs, 6, "")
+        let child_ids = arr_get(dom, 3)
+        let start = arr_len(child_ids)
+        var k = 0
+        while k < arr_len(tmp_ids) {
+            let _ = arr_push(child_ids, arr_get(tmp_ids, k))
+            let _ = keys.push(tmp_keys.get(k))
+            k = k + 1
+        }
+        let _ = arr_set(arr_get(dom, 1), oid, start)
+        let _ = arr_set(arr_get(dom, 2), oid, arr_len(tmp_ids))
+        let _ = arr_free(tmp_ids)
+        let _ = svec_free(tmp_keys)
+        let _ = arr_push(out, oid)
+        return out
+    }
+    if expr.eq("null") == 1 {
+        let _ = arr_push(out, jq_new_node(dom, strs, 0, "null"))
+        return out
+    }
+    if expr.eq("false") == 1 {
+        let _ = arr_push(out, jq_new_node(dom, strs, 1, "false"))
+        return out
+    }
+    if expr.eq("true") == 1 {
+        let _ = arr_push(out, jq_new_node(dom, strs, 2, "true"))
+        return out
+    }
+    if expr.eq("empty") == 1 {
+        return out
+    }
+    if expr.eq("not") == 1 {
+        if jq_is_truthy(nid, dom) == 1 {
+            let _ = arr_push(out, jq_new_node(dom, strs, 1, "false"))
+        } else {
+            let _ = arr_push(out, jq_new_node(dom, strs, 2, "true"))
+        }
+        return out
+    }
+    if expr.eq("type") == 1 {
+        let k = arr_get(arr_get(dom, 0), nid)
+        var tn = "null"
+        if k == 1 || k == 2 {
+            tn = "boolean"
+        } else if k == 3 {
+            tn = "number"
+        } else if k == 4 {
+            tn = "string"
+        } else if k == 5 {
+            tn = "array"
+        } else if k == 6 {
+            tn = "object"
+        }
+        let _ = arr_push(out, jq_new_node(dom, strs, 4, tn))
+        return out
+    }
+    if expr.eq("length") == 1 {
+        let k = arr_get(arr_get(dom, 0), nid)
+        var ln = 0
+        if k == 4 {
+            ln = strs.get(nid).len()
+        } else if k == 5 || k == 6 {
+            ln = arr_get(arr_get(dom, 2), nid)
+        }
+        let _ = arr_push(out, jq_new_node(dom, strs, 3, f"{ln}"))
+        return out
+    }
+    if expr.eq("keys") == 1 || expr.eq("keys_unsorted") == 1 {
+        let k = arr_get(arr_get(dom, 0), nid)
+        let cnt = arr_get(arr_get(dom, 2), nid)
+        let start = arr_get(arr_get(dom, 1), nid)
+        let ks = svec_new()
+        var i = 0
+        while i < cnt {
+            if k == 6 {
+                let _ = ks.push(keys.get(start + i))
+            } else if k == 5 {
+                let _ = ks.push(f"{i}")
+            }
+            i = i + 1
+        }
+        if expr.eq("keys") == 1 && k == 6 {
+            let _ = ks.sort()
+        }
+        let aid = jq_new_node(dom, strs, 5, "")
+        let child_ids = arr_get(dom, 3)
+        let cstart = arr_len(child_ids)
+        i = 0
+        while i < ks.len() {
+            var kn = 0
+            if k == 6 {
+                kn = jq_new_node(dom, strs, 4, ks.get(i))
+            } else {
+                kn = jq_new_node(dom, strs, 3, ks.get(i))
+            }
+            let _ = arr_push(child_ids, kn)
+            let _ = keys.push("")
+            i = i + 1
+        }
+        let _ = arr_set(arr_get(dom, 1), aid, cstart)
+        let _ = arr_set(arr_get(dom, 2), aid, ks.len())
+        let _ = arr_push(out, aid)
+        return out
+    }
+    if expr.eq("tostring") == 1 {
+        let k = arr_get(arr_get(dom, 0), nid)
+        if k == 4 {
+            let _ = arr_push(out, nid)
+            return out
+        }
+        let tb = buf_new(64)
+        let _ = jq_format_node(tb, nid, dom, strs, keys, 1, 0, 0)
+        let s = buf_to_str(tb, 0, buf_len(tb))
+        let _ = buf_free(tb)
+        let _ = arr_push(out, jq_new_node(dom, strs, 4, s))
+        return out
+    }
+    if expr.eq("tonumber") == 1 {
+        let _ = arr_push(out, jq_new_node(dom, strs, 3, strs.get(nid)))
+        return out
+    }
+    if expr.starts_with("select(") == 1 && expr.ends_with(")") == 1 {
+        let cond = expr.slice(7, expr.len() - 1)
+        let cres = jq_eval_depth(cond, nid, dom, strs, keys, vars, depth + 1)
+        if arr_len(cres) > 0 && jq_is_truthy(arr_get(cres, 0), dom) == 1 {
+            let _ = arr_push(out, nid)
+        }
+        let _ = arr_free(cres)
+        return out
+    }
+    if expr.starts_with("map(") == 1 && expr.ends_with(")") == 1 {
+        let inner = expr.slice(4, expr.len() - 1)
+        let _ = arr_free(out)
+        return jq_eval_depth(f"[.[] | {inner}]", nid, dom, strs, keys, vars, depth + 1)
+    }
+    if expr.starts_with("$") == 1 {
+        let vn = expr.slice(1, expr.len())
+        let vid = vars.get_i64(vn)
+        if vid > 0 {
+            let _ = arr_push(out, vid - 1)
+        } else {
+            let _ = arr_push(out, jq_new_node(dom, strs, 0, "null"))
+        }
+        return out
+    }
+    if expr.len() >= 2 && expr.starts_with("\"") == 1 && expr.ends_with("\"") == 1 {
+        let _ = arr_push(out, jq_new_node(dom, strs, 4, expr.slice(1, expr.len() - 1)))
+        return out
+    }
+    if awk_is_num_str(expr) == 1 {
+        let _ = arr_push(out, jq_new_node(dom, strs, 3, expr))
+        return out
+    }
+    if expr.starts_with(".") == 1 {
+        var cur = arr_new(4)
+        let _ = arr_push(cur, nid)
+        var p = 1
+        let n = expr.len()
+        while p < n {
+            if expr.byte_at(p) == 46 {
+                p = p + 1
+                continue
+            }
+            if expr.byte_at(p) == 91 {
+                let close = expr.slice(p, n).index_of("]")
+                if close < 0 {
+                    break
+                }
+                let spec = expr.slice(p + 1, p + close).trim()
+                p = p + close + 1
+                let nxt = arr_new(8)
+                var ci = 0
+                while ci < arr_len(cur) {
+                    let cn = arr_get(cur, ci)
+                    let ck = arr_get(arr_get(dom, 0), cn)
+                    let start = arr_get(arr_get(dom, 1), cn)
+                    let cnt = arr_get(arr_get(dom, 2), cn)
+                    let child_ids = arr_get(dom, 3)
+                    if spec.len() == 0 {
+                        var j = 0
+                        while j < cnt {
+                            let _ = arr_push(nxt, arr_get(child_ids, start + j))
+                            j = j + 1
+                        }
+                    } else if spec.starts_with("\"") == 1 && spec.ends_with("\"") == 1 {
+                        let kwant = spec.slice(1, spec.len() - 1)
+                        var found = -1
+                        if ck == 6 {
+                            var j = 0
+                            while j < cnt {
+                                if keys.get(start + j).eq(kwant) == 1 {
+                                    found = arr_get(child_ids, start + j)
+                                    break
+                                }
+                                j = j + 1
+                            }
+                        }
+                        if found >= 0 {
+                            let _ = arr_push(nxt, found)
+                        } else {
+                            let _ = arr_push(nxt, jq_new_node(dom, strs, 0, "null"))
+                        }
+                    } else {
+                        var idx = spec.to_i64(0)
+                        if idx < 0 {
+                            idx = cnt + idx
+                        }
+                        if ck == 5 && idx >= 0 && idx < cnt {
+                            let _ = arr_push(nxt, arr_get(child_ids, start + idx))
+                        } else {
+                            let _ = arr_push(nxt, jq_new_node(dom, strs, 0, "null"))
+                        }
+                    }
+                    ci = ci + 1
+                }
+                let _ = arr_free(cur)
+                cur = nxt
+            } else {
+                var e = p
+                while e < n && expr.byte_at(e) != 46 && expr.byte_at(e) != 91 && expr.byte_at(e) != 63 {
+                    e = e + 1
+                }
+                let fname = expr.slice(p, e)
+                p = e
+                if p < n && expr.byte_at(p) == 63 {
+                    p = p + 1
+                }
+                let nxt = arr_new(8)
+                var ci = 0
+                while ci < arr_len(cur) {
+                    let cn = arr_get(cur, ci)
+                    let ck = arr_get(arr_get(dom, 0), cn)
+                    var found = -1
+                    if ck == 6 {
+                        let start = arr_get(arr_get(dom, 1), cn)
+                        let cnt = arr_get(arr_get(dom, 2), cn)
+                        let child_ids = arr_get(dom, 3)
+                        var j = 0
+                        while j < cnt {
+                            if keys.get(start + j).eq(fname) == 1 {
+                                found = arr_get(child_ids, start + j)
+                                break
+                            }
+                            j = j + 1
+                        }
+                    }
+                    if found >= 0 {
+                        let _ = arr_push(nxt, found)
+                    } else {
+                        let _ = arr_push(nxt, jq_new_node(dom, strs, 0, "null"))
+                    }
+                    ci = ci + 1
+                }
+                let _ = arr_free(cur)
+                cur = nxt
+            }
+        }
+        let _ = arr_free(out)
+        return cur
+    }
+    let _ = arr_push(out, jq_new_node(dom, strs, 0, "null"))
+    return out
+}
+
+fn jq_skip_json_val(b: i64, bn: i64, start: i64, depth: i64) -> i64 {
+    if depth > 128 {
+        return -1
+    }
+    var p = jq_skip_ws(b, bn, start)
+    if p >= bn {
+        return -1
+    }
+    let c = buf_get(b, p)
+    if c == 34 {
+        p = p + 1
+        while p < bn {
+            let ch = buf_get(b, p)
+            if ch == 92 {
+                p = p + 2
+                continue
+            }
+            if ch == 34 {
+                return p + 1
+            }
+            p = p + 1
+        }
+        return -1
+    }
+    if c == 123 || c == 91 {
+        let close_c = c + 2
+        p = p + 1
+        var d = 1
+        while p < bn && d > 0 {
+            let ch = buf_get(b, p)
+            if ch == 34 {
+                p = p + 1
+                while p < bn {
+                    let sc = buf_get(b, p)
+                    if sc == 92 {
+                        p = p + 2
+                        continue
+                    }
+                    if sc == 34 {
+                        p = p + 1
+                        break
+                    }
+                    p = p + 1
+                }
+                continue
+            }
+            if ch == c {
+                d = d + 1
+            } else if ch == close_c {
+                d = d - 1
+            }
+            p = p + 1
+        }
+        if d == 0 {
+            return p
+        }
+        return -1
+    }
+    while p < bn {
+        let ch = buf_get(b, p)
+        if ch == 44 || ch == 125 || ch == 93 || ch == 32 || ch == 10 || ch == 13 || ch == 9 {
+            return p
+        }
+        p = p + 1
+    }
+    return p
+}
+
+fn jq_try_fast_stream(b: i64, bn: i64, filter: Str, raw_out: i64, join_out: i64, out_buf: i64) -> i64 {
+    let f = filter.trim()
+    var arr_mode = 0
+    var rest = f
+    if f.starts_with(".[]") == 1 {
+        let p0 = jq_find_top_level(f, 124, 0, 0)
+        if p0 < 3 {
+            return 0
+        }
+        if f.slice(0, p0).trim().eq(".[]") == 0 {
+            return 0
+        }
+        arr_mode = 1
+        rest = f.slice(p0 + 1, f.len()).trim()
+    }
+    var has_sel = 0
+    var sfield = ""
+    var sop = 0
+    var sval = 0
+    var ofield = ""
+    if rest.starts_with("select(") == 1 {
+        let np = jq_find_top_level(rest, 124, 0, 0)
+        var sel_part = rest
+        var tail = ""
+        if np > 0 {
+            sel_part = rest.slice(0, np).trim()
+            tail = rest.slice(np + 1, rest.len()).trim()
+        }
+        if sel_part.ends_with(")") == 0 {
+            return 0
+        }
+        if tail.len() == 0 || jq_is_simple_field(tail) == 0 {
+            return 0
+        }
+        ofield = tail.slice(1, tail.len())
+        let cond = sel_part.slice(7, sel_part.len() - 1).trim()
+        let cf = split_ws_fields(cond)
+        if cf.len() != 3 || jq_is_simple_field(cf.get(0)) == 0 || awk_is_num_str(cf.get(2)) == 0 {
+            let _ = svec_free(cf)
+            return 0
+        }
+        sfield = cf.get(0).slice(1, cf.get(0).len())
+        let ops = cf.get(1)
+        sval = cf.get(2).to_i64(0)
+        let _ = svec_free(cf)
+        if ops.eq(">") == 1 {
+            sop = 1
+        } else if ops.eq(">=") == 1 {
+            sop = 2
+        } else if ops.eq("<") == 1 {
+            sop = 3
+        } else if ops.eq("<=") == 1 {
+            sop = 4
+        } else if ops.eq("==") == 1 {
+            sop = 5
+        } else if ops.eq("!=") == 1 {
+            sop = 6
+        } else {
+            return 0
+        }
+        has_sel = 1
+    } else if jq_is_simple_field(rest) == 1 {
+        ofield = rest.slice(1, rest.len())
+    } else {
+        return 0
+    }
+    var p = jq_skip_ws(b, bn, 0)
+    if p >= bn {
+        return 0
+    }
+    if arr_mode == 1 {
+        if buf_get(b, p) != 91 {
+            return 0
+        }
+        p = jq_skip_ws(b, bn, p + 1)
+    } else if buf_get(b, p) != 123 {
+        return 0
+    }
+    let sf_b = buf_from_str(sfield)
+    let sf_len = buf_len(sf_b)
+    let of_b = buf_from_str(ofield)
+    let of_len = buf_len(of_b)
+    let saved_out_len = buf_len(out_buf)
+    var ok = 1
+    while p < bn {
+        p = jq_skip_ws(b, bn, p)
+        if p >= bn {
+            break
+        }
+        if arr_mode == 1 && buf_get(b, p) == 93 {
+            p = jq_skip_ws(b, bn, p + 1)
+            break
+        }
+        if buf_get(b, p) != 123 {
+            ok = 0
+            break
+        }
+        p = p + 1
+        var sel_ok = 1
+        if has_sel == 1 {
+            sel_ok = 0
+        }
+        var out_kind = 0
+        var out_start = 0
+        var out_len = 0
+        var found_out = 0
+        while p < bn {
+            p = jq_skip_ws(b, bn, p)
+            if p >= bn {
+                ok = 0
+                break
+            }
+            let ch = buf_get(b, p)
+            if ch == 125 {
+                p = p + 1
+                break
+            }
+            if ch != 34 {
+                ok = 0
+                break
+            }
+            let k_start = p + 1
+            var kp = k_start
+            var k_has_esc = 0
+            while kp < bn {
+                let kc = buf_get(b, kp)
+                if kc == 34 {
+                    break
+                }
+                if kc == 92 {
+                    k_has_esc = 1
+                    kp = kp + 2
+                    continue
+                }
+                kp = kp + 1
+            }
+            if kp >= bn || k_has_esc == 1 {
+                ok = 0
+                break
+            }
+            let k_len = kp - k_start
+            p = jq_skip_ws(b, bn, kp + 1)
+            if p >= bn || buf_get(b, p) != 58 {
+                ok = 0
+                break
+            }
+            p = jq_skip_ws(b, bn, p + 1)
+            if p >= bn {
+                ok = 0
+                break
+            }
+            let is_sel_k = has_sel == 1 && k_len == sf_len && buf_cmp(b, k_start, sf_b, 0, sf_len) == 0
+            let is_out_k = k_len == of_len && buf_cmp(b, k_start, of_b, 0, of_len) == 0
+            if is_sel_k || is_out_k {
+                let vc = buf_get(b, p)
+                if vc == 34 {
+                    let vs = p + 1
+                    var vp = vs
+                    var v_esc = 0
+                    while vp < bn {
+                        let c2 = buf_get(b, vp)
+                        if c2 == 34 {
+                            break
+                        }
+                        if c2 == 92 {
+                            v_esc = 1
+                            vp = vp + 2
+                            continue
+                        }
+                        vp = vp + 1
+                    }
+                    if vp >= bn || v_esc == 1 {
+                        ok = 0
+                        break
+                    }
+                    if is_out_k {
+                        out_kind = 4
+                        out_start = vs
+                        out_len = vp - vs
+                        found_out = 1
+                    }
+                    p = vp + 1
+                } else if vc == 45 || vc >= 48 && vc <= 57 {
+                    let vs = p
+                    var neg = 0
+                    var num = 0
+                    var vp = p
+                    if vc == 45 {
+                        neg = 1
+                        vp = vp + 1
+                    }
+                    var is_int = 1
+                    while vp < bn {
+                        let d = buf_get(b, vp)
+                        if d >= 48 && d <= 57 {
+                            num = num * 10 + (d - 48)
+                            vp = vp + 1
+                        } else if d == 46 || d == 101 || d == 69 || d == 43 || d == 45 {
+                            is_int = 0
+                            vp = vp + 1
+                        } else {
+                            break
+                        }
+                    }
+                    if is_int == 0 {
+                        ok = 0
+                        break
+                    }
+                    if neg == 1 {
+                        num = 0 - num
+                    }
+                    if is_sel_k {
+                        if sop == 1 && num > sval {
+                            sel_ok = 1
+                        } else if sop == 2 && num >= sval {
+                            sel_ok = 1
+                        } else if sop == 3 && num < sval {
+                            sel_ok = 1
+                        } else if sop == 4 && num <= sval {
+                            sel_ok = 1
+                        } else if sop == 5 && num == sval {
+                            sel_ok = 1
+                        } else if sop == 6 && num != sval {
+                            sel_ok = 1
+                        } else {
+                            sel_ok = 0
+                        }
+                    }
+                    if is_out_k {
+                        out_kind = 3
+                        out_start = vs
+                        out_len = vp - vs
+                        found_out = 1
+                    }
+                    p = vp
+                } else {
+                    let nxt = jq_skip_json_val(b, bn, p, 0)
+                    if nxt < 0 {
+                        ok = 0
+                        break
+                    }
+                    if is_out_k {
+                        if vc == 116 || vc == 102 || vc == 110 {
+                            out_kind = 3
+                            out_start = p
+                            out_len = nxt - p
+                            found_out = 1
+                        } else {
+                            ok = 0
+                            break
+                        }
+                    }
+                    p = nxt
+                }
+            } else {
+                let nxt = jq_skip_json_val(b, bn, p, 0)
+                if nxt < 0 {
+                    ok = 0
+                    break
+                }
+                p = nxt
+            }
+            p = jq_skip_ws(b, bn, p)
+            if p < bn && buf_get(b, p) == 44 {
+                p = p + 1
+            } else if p < bn && buf_get(b, p) == 125 {
+                p = p + 1
+                break
+            } else {
+                ok = 0
+                break
+            }
+        }
+        if ok == 0 {
+            break
+        }
+        if sel_ok == 1 {
+            if found_out == 0 {
+                let _ = buf_push_str(out_buf, "null")
+            } else if out_kind == 4 {
+                if raw_out == 0 {
+                    let _ = buf_push(out_buf, 34)
+                }
+                let _ = buf_push_buf(out_buf, b, out_start, out_len)
+                if raw_out == 0 {
+                    let _ = buf_push(out_buf, 34)
+                }
+            } else {
+                let _ = buf_push_buf(out_buf, b, out_start, out_len)
+            }
+            if join_out == 0 {
+                let _ = buf_push(out_buf, 10)
+            }
+        }
+        p = jq_skip_ws(b, bn, p)
+        if arr_mode == 1 {
+            if p < bn && buf_get(b, p) == 44 {
+                p = p + 1
+            } else if p < bn && buf_get(b, p) == 93 {
+                p = jq_skip_ws(b, bn, p + 1)
+                break
+            } else {
+                ok = 0
+                break
+            }
+        }
+    }
+    let _ = buf_free(sf_b)
+    let _ = buf_free(of_b)
+    if ok == 1 && p >= bn {
+        return 1
+    }
+    let _ = buf_resize(out_buf, saved_out_len)
+    return 0
+}
+
+pub fn tek_jq(args: StrVec) -> i64 {
+    var raw_out = 0
+    var compact = 0
+    var sort_k = 0
+    var null_in = 0
+    var slurp = 0
+    var raw_in = 0
+    var exit_st = 0
+    var join_out = 0
+    var filter = ""
+    let files = svec_new()
+    let dom = arr_new(4)
+    let _ = arr_push(dom, arr_new(256))
+    let _ = arr_push(dom, arr_new(256))
+    let _ = arr_push(dom, arr_new(256))
+    let _ = arr_push(dom, arr_new(256))
+    let strs = svec_new()
+    let keys = svec_new()
+    let vars = smap_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("--arg") == 1 && i + 2 < args.len() {
+            let kn = args.get(i + 1)
+            let kv = args.get(i + 2)
+            let nid = jq_new_node(dom, strs, 4, kv)
+            let _ = vars.set_i64(kn, nid + 1)
+            i = i + 3
+            continue
+        } else if a.eq("--argjson") == 1 && i + 2 < args.len() {
+            let kn = args.get(i + 1)
+            let jv = args.get(i + 2)
+            let jb = buf_from_str(jv)
+            let pa = arr_new(1)
+            let _ = arr_push(pa, 0)
+            let nid = jq_parse_val(jb, buf_len(jb), pa, dom, strs, keys)
+            let _ = arr_free(pa)
+            let _ = buf_free(jb)
+            if nid >= 0 {
+                let _ = vars.set_i64(kn, nid + 1)
+            }
+            i = i + 3
+            continue
+        } else if a.starts_with("-") == 1 && a.len() > 1 && a.eq("--") == 0 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 114 {
+                    raw_out = 1
+                } else if c == 99 {
+                    compact = 1
+                } else if c == 83 {
+                    sort_k = 1
+                } else if c == 110 {
+                    null_in = 1
+                } else if c == 115 {
+                    slurp = 1
+                } else if c == 82 {
+                    raw_in = 1
+                } else if c == 101 {
+                    exit_st = 1
+                } else if c == 106 {
+                    join_out = 1
+                    raw_out = 1
+                }
+                k = k + 1
+            }
+        } else if filter.len() == 0 {
+            filter = a
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if filter.len() == 0 {
+        filter = "."
+    }
+    if null_in == 0 && raw_in == 0 && slurp == 0 && exit_st == 0 && sort_k == 0 && files.len() <= 1 {
+        var target_f = "-"
+        if files.len() == 1 {
+            target_f = files.get(0)
+        }
+        let b = buf_read_file(target_f)
+        if b == 0 {
+            let _ = eprint_str(f"jq: {target_f}: No such file or directory")
+            let _ = arr_free(arr_get(dom, 0))
+            let _ = arr_free(arr_get(dom, 1))
+            let _ = arr_free(arr_get(dom, 2))
+            let _ = arr_free(arr_get(dom, 3))
+            let _ = arr_free(dom)
+            return 2
+        }
+        let fast_out = buf_new(4096)
+        if jq_try_fast_stream(b, buf_len(b), filter, raw_out, join_out, fast_out) == 1 {
+            if buf_len(fast_out) > 0 {
+                let _ = buf_write_stdout(fast_out)
+            }
+            let _ = buf_free(fast_out)
+            let _ = buf_free(b)
+            let _ = arr_free(arr_get(dom, 0))
+            let _ = arr_free(arr_get(dom, 1))
+            let _ = arr_free(arr_get(dom, 2))
+            let _ = arr_free(arr_get(dom, 3))
+            let _ = arr_free(dom)
+            return 0
+        }
+        let _ = buf_free(fast_out)
+        let inputs_fb = arr_new(8)
+        let bn_fb = buf_len(b)
+        let pa_fb = arr_new(1)
+        let _ = arr_push(pa_fb, 0)
+        while true {
+            let p = jq_skip_ws(b, bn_fb, arr_get(pa_fb, 0))
+            if p >= bn_fb {
+                break
+            }
+            let _ = arr_set(pa_fb, 0, p)
+            let nid = jq_parse_val(b, bn_fb, pa_fb, dom, strs, keys)
+            if nid < 0 {
+                break
+            }
+            let _ = arr_push(inputs_fb, nid)
+        }
+        let _ = arr_free(pa_fb)
+        let _ = buf_free(b)
+        let out_fb = buf_new(4096)
+        var ii_fb = 0
+        while ii_fb < arr_len(inputs_fb) {
+            let res = jq_eval(filter, arr_get(inputs_fb, ii_fb), dom, strs, keys, vars)
+            var j = 0
+            while j < arr_len(res) {
+                let rn = arr_get(res, j)
+                let rk = arr_get(arr_get(dom, 0), rn)
+                if raw_out == 1 && rk == 4 {
+                    let _ = buf_push_str(out_fb, strs.get(rn))
+                } else {
+                    let _ = jq_format_node(out_fb, rn, dom, strs, keys, compact, sort_k, 0)
+                }
+                if join_out == 0 {
+                    let _ = buf_push(out_fb, 10)
+                }
+                j = j + 1
+            }
+            let _ = arr_free(res)
+            ii_fb = ii_fb + 1
+        }
+        if buf_len(out_fb) > 0 {
+            let _ = buf_write_stdout(out_fb)
+        }
+        let _ = buf_free(out_fb)
+        let _ = arr_free(inputs_fb)
+        let _ = arr_free(arr_get(dom, 0))
+        let _ = arr_free(arr_get(dom, 1))
+        let _ = arr_free(arr_get(dom, 2))
+        let _ = arr_free(arr_get(dom, 3))
+        let _ = arr_free(dom)
+        return 0
+    }
+    let inputs = arr_new(8)
+    if null_in == 1 {
+        let _ = arr_push(inputs, jq_new_node(dom, strs, 0, "null"))
+    } else {
+        if files.len() == 0 {
+            let _ = files.push("-")
+        }
+        for f in files {
+            if raw_in == 1 {
+                for ln in io_read_lines(f) {
+                    let _ = arr_push(inputs, jq_new_node(dom, strs, 4, ln))
+                }
+            } else {
+                let b = buf_read_file(f)
+                if b == 0 {
+                    let _ = eprint_str(f"jq: {f}: No such file or directory")
+                    return 2
+                }
+                let bn = buf_len(b)
+                let pa = arr_new(1)
+                let _ = arr_push(pa, 0)
+                while true {
+                    let p = jq_skip_ws(b, bn, arr_get(pa, 0))
+                    if p >= bn {
+                        break
+                    }
+                    let _ = arr_set(pa, 0, p)
+                    let nid = jq_parse_val(b, bn, pa, dom, strs, keys)
+                    if nid < 0 {
+                        break
+                    }
+                    let _ = arr_push(inputs, nid)
+                }
+                let _ = arr_free(pa)
+                let _ = buf_free(b)
+            }
+        }
+        if slurp == 1 {
+            let aid = jq_new_node(dom, strs, 5, "")
+            let child_ids = arr_get(dom, 3)
+            let start = arr_len(child_ids)
+            var j = 0
+            while j < arr_len(inputs) {
+                let _ = arr_push(child_ids, arr_get(inputs, j))
+                let _ = keys.push("")
+                j = j + 1
+            }
+            let _ = arr_set(arr_get(dom, 1), aid, start)
+            let _ = arr_set(arr_get(dom, 2), aid, arr_len(inputs))
+            let _ = arr_clear(inputs)
+            let _ = arr_push(inputs, aid)
+        }
+    }
+    let out_buf = buf_new(4096)
+    var last_truthy = -1
+    var ii = 0
+    while ii < arr_len(inputs) {
+        let res = jq_eval(filter, arr_get(inputs, ii), dom, strs, keys, vars)
+        var j = 0
+        while j < arr_len(res) {
+            let rn = arr_get(res, j)
+            last_truthy = jq_is_truthy(rn, dom)
+            let rk = arr_get(arr_get(dom, 0), rn)
+            if raw_out == 1 && rk == 4 {
+                let _ = buf_push_str(out_buf, strs.get(rn))
+            } else {
+                let _ = jq_format_node(out_buf, rn, dom, strs, keys, compact, sort_k, 0)
+            }
+            if join_out == 0 {
+                let _ = buf_push(out_buf, 10)
+            }
+            j = j + 1
+        }
+        let _ = arr_free(res)
+        ii = ii + 1
+    }
+    if buf_len(out_buf) > 0 {
+        let _ = buf_write_stdout(out_buf)
+    }
+    let _ = buf_free(out_buf)
+    let _ = arr_free(inputs)
+    let _ = arr_free(arr_get(dom, 0))
+    let _ = arr_free(arr_get(dom, 1))
+    let _ = arr_free(arr_get(dom, 2))
+    let _ = arr_free(arr_get(dom, 3))
+    let _ = arr_free(dom)
+    if exit_st == 1 {
+        if last_truthy < 0 {
+            return 4
+        }
+        if last_truthy == 0 {
+            return 1
+        }
+    }
+    return 0
+}

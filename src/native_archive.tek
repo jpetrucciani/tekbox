@@ -1,0 +1,1673 @@
+//! Pure native Tektite implementations of Group 2A archive & compression applets:
+//! `gzip`, `gunzip`, `zcat` (full RFC 1951 DEFLATE + RFC 1952 gzip) and
+//! `tar` (POSIX ustar/PAX + auto-gzip + symlink/traversal/setuid/gzip-bomb hardening).
+fn crc32_ieee_slicing8_table() -> i64 {
+    let tbl = arr_new(2048)
+    let _ = arr_resize(tbl, 2048)
+    var i = 0
+    while i < 256 {
+        var c = i
+        var b = 0
+        while b < 8 {
+            if c & 1 != 0 {
+                c = ushr(c, 1) ^ 3988292384
+            } else {
+                c = ushr(c, 1)
+            }
+            b = b + 1
+        }
+        let _ = arr_set(tbl, i, c & 4294967295)
+        i = i + 1
+    }
+    var t = 1
+    while t < 8 {
+        let prev_base = (t - 1) * 256
+        let cur_base = t * 256
+        i = 0
+        while i < 256 {
+            let prev = arr_get(tbl, prev_base + i)
+            let v = (ushr(prev, 8) ^ arr_get(tbl, prev & 255)) & 4294967295
+            let _ = arr_set(tbl, cur_base + i, v)
+            i = i + 1
+        }
+        t = t + 1
+    }
+    return tbl
+}
+
+fn crc32_ieee_buf(b: i64, off: i64, len: i64) -> i64 {
+    let tbl = crc32_ieee_slicing8_table()
+    var crc = 4294967295
+    var i = off
+    let end = off + len
+    let end8 = end - (end - off & 7)
+    while i < end8 {
+        let q = buf_read_u64_le(b, i)
+        let lo = (q ^ crc) & 4294967295
+        let hi = ushr(q, 32)
+        crc = arr_get(tbl, 1792 + (lo & 255)) ^ arr_get(tbl, 1536 + (ushr(lo, 8) & 255)) ^ arr_get(tbl, 1280 + (ushr(lo, 16) & 255)) ^ arr_get(tbl, 1024 + (ushr(lo, 24) & 255)) ^ arr_get(tbl, 768 + (hi & 255)) ^ arr_get(tbl, 512 + (ushr(hi, 8) & 255)) ^ arr_get(tbl, 256 + (ushr(hi, 16) & 255)) ^ arr_get(tbl, ushr(hi, 24) & 255)
+        i = i + 8
+    }
+    while i < end {
+        crc = arr_get(tbl, (crc ^ buf_get(b, i)) & 255) ^ ushr(crc, 8)
+        i = i + 1
+    }
+    let _ = arr_free(tbl)
+    return (crc ^ 4294967295) & 4294967295
+}
+
+fn huff_build(lengths: i64, num_syms: i64, tbl: i64) -> i64 {
+    var i = 0
+    while i < 48 {
+        let _ = arr_set(tbl, i, 0)
+        i = i + 1
+    }
+    i = 0
+    while i < num_syms {
+        let l = arr_get(lengths, i)
+        if l > 0 && l <= 15 {
+            let _ = arr_set(tbl, l, arr_get(tbl, l) + 1)
+        }
+        i = i + 1
+    }
+    let offs = arr_new(16)
+    let _ = arr_resize(offs, 16)
+    var code = 0
+    var sym_idx = 0
+    var bits = 1
+    while bits <= 15 {
+        code = code << 1
+        let _ = arr_set(tbl, 16 + bits, code)
+        let _ = arr_set(tbl, 32 + bits, sym_idx)
+        let _ = arr_set(offs, bits, sym_idx)
+        let cnt = arr_get(tbl, bits)
+        code = code + cnt
+        sym_idx = sym_idx + cnt
+        bits = bits + 1
+    }
+    i = 0
+    while i < num_syms {
+        let l = arr_get(lengths, i)
+        if l > 0 && l <= 15 {
+            let pos = arr_get(offs, l)
+            let _ = arr_set(tbl, 48 + pos, i)
+            let _ = arr_set(offs, l, pos + 1)
+        }
+        i = i + 1
+    }
+    let _ = arr_free(offs)
+    return 0
+}
+
+fn br_ensure(inp: i64, st: i64, need: i64) -> i64 {
+    var pos = arr_get(st, 0)
+    let end = arr_get(st, 1)
+    var bb = arr_get(st, 2)
+    var bc = arr_get(st, 3)
+    while bc < need && pos < end {
+        bb = bb | buf_get(inp, pos) << bc
+        pos = pos + 1
+        bc = bc + 8
+    }
+    let _ = arr_set(st, 0, pos)
+    let _ = arr_set(st, 2, bb)
+    let _ = arr_set(st, 3, bc)
+    return bc
+}
+
+fn br_read_bits(inp: i64, st: i64, n: i64) -> i64 {
+    if n == 0 {
+        return 0
+    }
+    let _ = br_ensure(inp, st, n)
+    let bb = arr_get(st, 2)
+    let bc = arr_get(st, 3)
+    let v = bb & (1 << n) - 1
+    let _ = arr_set(st, 2, ushr(bb, n))
+    let _ = arr_set(st, 3, bc - n)
+    return v
+}
+
+fn br_align_byte(st: i64) -> i64 {
+    let bc = arr_get(st, 3)
+    let drop = bc & 7
+    if drop > 0 {
+        let _ = arr_set(st, 2, ushr(arr_get(st, 2), drop))
+        let _ = arr_set(st, 3, bc - drop)
+    }
+    var rem_bc = arr_get(st, 3)
+    var pos = arr_get(st, 0)
+    while rem_bc >= 8 {
+        pos = pos - 1
+        rem_bc = rem_bc - 8
+    }
+    let _ = arr_set(st, 0, pos)
+    let _ = arr_set(st, 2, 0)
+    let _ = arr_set(st, 3, 0)
+    return 0
+}
+
+fn huff_decode(inp: i64, st: i64, tbl: i64) -> i64 {
+    let _ = br_ensure(inp, st, 15)
+    var bb = arr_get(st, 2)
+    var bc = arr_get(st, 3)
+    var code = 0
+    var bits = 1
+    while bits <= 15 {
+        code = code << 1 | bb & 1
+        bb = ushr(bb, 1)
+        bc = bc - 1
+        let cnt = arr_get(tbl, bits)
+        let first = arr_get(tbl, 16 + bits)
+        if code - first < cnt {
+            let _ = arr_set(st, 2, bb)
+            let _ = arr_set(st, 3, bc)
+            return arr_get(tbl, 48 + arr_get(tbl, 32 + bits) + (code - first))
+        }
+        bits = bits + 1
+    }
+    return -1
+}
+
+fn deflate_decompress_into(inp: i64, start_off: i64, end_off: i64, out: i64, max_out: i64) -> i64 {
+    let st = arr_new(4)
+    let _ = arr_push(st, start_off)
+    let _ = arr_push(st, end_off)
+    let _ = arr_push(st, 0)
+    let _ = arr_push(st, 0)
+    let len_base = arr_new(29)
+    let _ = arr_push(len_base, 3)
+    let _ = arr_push(len_base, 4)
+    let _ = arr_push(len_base, 5)
+    let _ = arr_push(len_base, 6)
+    let _ = arr_push(len_base, 7)
+    let _ = arr_push(len_base, 8)
+    let _ = arr_push(len_base, 9)
+    let _ = arr_push(len_base, 10)
+    let _ = arr_push(len_base, 11)
+    let _ = arr_push(len_base, 13)
+    let _ = arr_push(len_base, 15)
+    let _ = arr_push(len_base, 17)
+    let _ = arr_push(len_base, 19)
+    let _ = arr_push(len_base, 23)
+    let _ = arr_push(len_base, 27)
+    let _ = arr_push(len_base, 31)
+    let _ = arr_push(len_base, 35)
+    let _ = arr_push(len_base, 43)
+    let _ = arr_push(len_base, 51)
+    let _ = arr_push(len_base, 59)
+    let _ = arr_push(len_base, 67)
+    let _ = arr_push(len_base, 83)
+    let _ = arr_push(len_base, 99)
+    let _ = arr_push(len_base, 115)
+    let _ = arr_push(len_base, 131)
+    let _ = arr_push(len_base, 163)
+    let _ = arr_push(len_base, 195)
+    let _ = arr_push(len_base, 227)
+    let _ = arr_push(len_base, 258)
+    let len_extra = arr_new(29)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 0)
+    let dist_base = arr_new(30)
+    let _ = arr_push(dist_base, 1)
+    let _ = arr_push(dist_base, 2)
+    let _ = arr_push(dist_base, 3)
+    let _ = arr_push(dist_base, 4)
+    let _ = arr_push(dist_base, 5)
+    let _ = arr_push(dist_base, 7)
+    let _ = arr_push(dist_base, 9)
+    let _ = arr_push(dist_base, 13)
+    let _ = arr_push(dist_base, 17)
+    let _ = arr_push(dist_base, 25)
+    let _ = arr_push(dist_base, 33)
+    let _ = arr_push(dist_base, 49)
+    let _ = arr_push(dist_base, 65)
+    let _ = arr_push(dist_base, 97)
+    let _ = arr_push(dist_base, 129)
+    let _ = arr_push(dist_base, 193)
+    let _ = arr_push(dist_base, 257)
+    let _ = arr_push(dist_base, 385)
+    let _ = arr_push(dist_base, 513)
+    let _ = arr_push(dist_base, 769)
+    let _ = arr_push(dist_base, 1025)
+    let _ = arr_push(dist_base, 1537)
+    let _ = arr_push(dist_base, 2049)
+    let _ = arr_push(dist_base, 3073)
+    let _ = arr_push(dist_base, 4097)
+    let _ = arr_push(dist_base, 6145)
+    let _ = arr_push(dist_base, 8193)
+    let _ = arr_push(dist_base, 12289)
+    let _ = arr_push(dist_base, 16385)
+    let _ = arr_push(dist_base, 24577)
+    let dist_extra = arr_new(30)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 1)
+    let _ = arr_push(dist_extra, 1)
+    let _ = arr_push(dist_extra, 2)
+    let _ = arr_push(dist_extra, 2)
+    let _ = arr_push(dist_extra, 3)
+    let _ = arr_push(dist_extra, 3)
+    let _ = arr_push(dist_extra, 4)
+    let _ = arr_push(dist_extra, 4)
+    let _ = arr_push(dist_extra, 5)
+    let _ = arr_push(dist_extra, 5)
+    let _ = arr_push(dist_extra, 6)
+    let _ = arr_push(dist_extra, 6)
+    let _ = arr_push(dist_extra, 7)
+    let _ = arr_push(dist_extra, 7)
+    let _ = arr_push(dist_extra, 8)
+    let _ = arr_push(dist_extra, 8)
+    let _ = arr_push(dist_extra, 9)
+    let _ = arr_push(dist_extra, 9)
+    let _ = arr_push(dist_extra, 10)
+    let _ = arr_push(dist_extra, 10)
+    let _ = arr_push(dist_extra, 11)
+    let _ = arr_push(dist_extra, 11)
+    let _ = arr_push(dist_extra, 12)
+    let _ = arr_push(dist_extra, 12)
+    let _ = arr_push(dist_extra, 13)
+    let _ = arr_push(dist_extra, 13)
+    let cl_ord = arr_new(19)
+    let _ = arr_push(cl_ord, 16)
+    let _ = arr_push(cl_ord, 17)
+    let _ = arr_push(cl_ord, 18)
+    let _ = arr_push(cl_ord, 0)
+    let _ = arr_push(cl_ord, 8)
+    let _ = arr_push(cl_ord, 7)
+    let _ = arr_push(cl_ord, 9)
+    let _ = arr_push(cl_ord, 6)
+    let _ = arr_push(cl_ord, 10)
+    let _ = arr_push(cl_ord, 5)
+    let _ = arr_push(cl_ord, 11)
+    let _ = arr_push(cl_ord, 4)
+    let _ = arr_push(cl_ord, 12)
+    let _ = arr_push(cl_ord, 3)
+    let _ = arr_push(cl_ord, 13)
+    let _ = arr_push(cl_ord, 2)
+    let _ = arr_push(cl_ord, 14)
+    let _ = arr_push(cl_ord, 1)
+    let _ = arr_push(cl_ord, 15)
+    let lit_tbl = arr_new(368)
+    let _ = arr_resize(lit_tbl, 368)
+    let dist_tbl = arr_new(96)
+    let _ = arr_resize(dist_tbl, 96)
+    let cl_tbl = arr_new(80)
+    let _ = arr_resize(cl_tbl, 80)
+    let lens = arr_new(320)
+    let _ = arr_resize(lens, 320)
+    var err = 0
+    var bfinal = 0
+    while bfinal == 0 && err == 0 {
+        bfinal = br_read_bits(inp, st, 1)
+        let btype = br_read_bits(inp, st, 2)
+        if btype == 0 {
+            let _ = br_align_byte(st)
+            let p = arr_get(st, 0)
+            if p + 4 > end_off {
+                err = 1
+                break
+            }
+            let blen = buf_get(inp, p) | buf_get(inp, p + 1) << 8
+            let nlen = buf_get(inp, p + 2) | buf_get(inp, p + 3) << 8
+            if (blen ^ 65535) & 65535 != nlen || p + 4 + blen > end_off {
+                err = 1
+                break
+            }
+            if buf_len(out) + blen > max_out {
+                err = 2
+                break
+            }
+            let _ = buf_push_buf(out, inp, p + 4, blen)
+            let _ = arr_set(st, 0, p + 4 + blen)
+        } else if btype == 1 || btype == 2 {
+            if btype == 1 {
+                var i = 0
+                while i < 144 {
+                    let _ = arr_set(lens, i, 8)
+                    i = i + 1
+                }
+                while i < 256 {
+                    let _ = arr_set(lens, i, 9)
+                    i = i + 1
+                }
+                while i < 280 {
+                    let _ = arr_set(lens, i, 7)
+                    i = i + 1
+                }
+                while i < 288 {
+                    let _ = arr_set(lens, i, 8)
+                    i = i + 1
+                }
+                let _ = huff_build(lens, 288, lit_tbl)
+                i = 0
+                while i < 32 {
+                    let _ = arr_set(lens, i, 5)
+                    i = i + 1
+                }
+                let _ = huff_build(lens, 32, dist_tbl)
+            } else {
+                let hlit = br_read_bits(inp, st, 5) + 257
+                let hdist = br_read_bits(inp, st, 5) + 1
+                let hclen = br_read_bits(inp, st, 4) + 4
+                var i = 0
+                while i < 19 {
+                    let _ = arr_set(lens, i, 0)
+                    i = i + 1
+                }
+                i = 0
+                while i < hclen {
+                    let _ = arr_set(lens, arr_get(cl_ord, i), br_read_bits(inp, st, 3))
+                    i = i + 1
+                }
+                let _ = huff_build(lens, 19, cl_tbl)
+                let total = hlit + hdist
+                let all_lens = arr_new(320)
+                let _ = arr_resize(all_lens, 320)
+                i = 0
+                while i < total {
+                    let sym = huff_decode(inp, st, cl_tbl)
+                    if sym < 0 {
+                        err = 1
+                        break
+                    }
+                    if sym < 16 {
+                        let _ = arr_set(all_lens, i, sym)
+                        i = i + 1
+                    } else if sym == 16 {
+                        if i == 0 {
+                            err = 1
+                            break
+                        }
+                        let rep = br_read_bits(inp, st, 2) + 3
+                        let prev = arr_get(all_lens, i - 1)
+                        var r = 0
+                        while r < rep && i < total {
+                            let _ = arr_set(all_lens, i, prev)
+                            i = i + 1
+                            r = r + 1
+                        }
+                    } else if sym == 17 {
+                        let rep = br_read_bits(inp, st, 3) + 3
+                        var r = 0
+                        while r < rep && i < total {
+                            let _ = arr_set(all_lens, i, 0)
+                            i = i + 1
+                            r = r + 1
+                        }
+                    } else if sym == 18 {
+                        let rep = br_read_bits(inp, st, 7) + 11
+                        var r = 0
+                        while r < rep && i < total {
+                            let _ = arr_set(all_lens, i, 0)
+                            i = i + 1
+                            r = r + 1
+                        }
+                    } else {
+                        err = 1
+                        break
+                    }
+                }
+                if err == 0 {
+                    let _ = huff_build(all_lens, hlit, lit_tbl)
+                    var d = 0
+                    while d < hdist {
+                        let _ = arr_set(lens, d, arr_get(all_lens, hlit + d))
+                        d = d + 1
+                    }
+                    let _ = huff_build(lens, hdist, dist_tbl)
+                }
+                let _ = arr_free(all_lens)
+            }
+            if err != 0 {
+                break
+            }
+            while true {
+                let sym = huff_decode(inp, st, lit_tbl)
+                if sym < 0 {
+                    err = 1
+                    break
+                }
+                if sym < 256 {
+                    if buf_len(out) >= max_out {
+                        err = 2
+                        break
+                    }
+                    let _ = buf_push(out, sym)
+                } else if sym == 256 {
+                    break
+                } else {
+                    let li = sym - 257
+                    if li < 0 || li >= 29 {
+                        err = 1
+                        break
+                    }
+                    let mlen = arr_get(len_base, li) + br_read_bits(inp, st, arr_get(len_extra, li))
+                    let dsym = huff_decode(inp, st, dist_tbl)
+                    if dsym < 0 || dsym >= 30 {
+                        err = 1
+                        break
+                    }
+                    let dist = arr_get(dist_base, dsym) + br_read_bits(inp, st, arr_get(dist_extra, dsym))
+                    let cur = buf_len(out)
+                    if dist <= 0 || dist > cur || cur + mlen > max_out {
+                        err = 2
+                        break
+                    }
+                    if dist >= mlen {
+                        let _ = buf_push_buf(out, out, cur - dist, mlen)
+                    } else {
+                        var k = 0
+                        while k < mlen {
+                            let _ = buf_push(out, buf_get(out, cur - dist + k))
+                            k = k + 1
+                        }
+                    }
+                }
+            }
+        } else {
+            err = 1
+            break
+        }
+    }
+    let _ = br_align_byte(st)
+    let consumed = arr_get(st, 0)
+    let _ = arr_free(st)
+    let _ = arr_free(len_base)
+    let _ = arr_free(len_extra)
+    let _ = arr_free(dist_base)
+    let _ = arr_free(dist_extra)
+    let _ = arr_free(cl_ord)
+    let _ = arr_free(lit_tbl)
+    let _ = arr_free(dist_tbl)
+    let _ = arr_free(cl_tbl)
+    let _ = arr_free(lens)
+    if err != 0 {
+        return 0 - err
+    }
+    return consumed
+}
+
+pub fn gzip_decompress_buf(inp: i64, max_out: i64) -> i64 {
+    let n = buf_len(inp)
+    if n < 18 || buf_get(inp, 0) != 31 || buf_get(inp, 1) != 139 || buf_get(inp, 2) != 8 {
+        return 0
+    }
+    let out = buf_new(n * 3 + 256)
+    var pos = 0
+    while pos < n {
+        if pos + 18 > n || buf_get(inp, pos) != 31 || buf_get(inp, pos + 1) != 139 || buf_get(inp, pos + 2) != 8 {
+            let _ = buf_free(out)
+            return 0
+        }
+        let flg = buf_get(inp, pos + 3)
+        pos = pos + 10
+        if flg & 4 != 0 {
+            if pos + 2 > n {
+                let _ = buf_free(out)
+                return 0
+            }
+            let xlen = buf_get(inp, pos) | buf_get(inp, pos + 1) << 8
+            pos = pos + 2 + xlen
+        }
+        if flg & 8 != 0 {
+            let z = buf_find_byte(inp, 0, pos)
+            if z < 0 {
+                let _ = buf_free(out)
+                return 0
+            }
+            pos = z + 1
+        }
+        if flg & 16 != 0 {
+            let z = buf_find_byte(inp, 0, pos)
+            if z < 0 {
+                let _ = buf_free(out)
+                return 0
+            }
+            pos = z + 1
+        }
+        if flg & 2 != 0 {
+            pos = pos + 2
+        }
+        if pos >= n - 8 {
+            let _ = buf_free(out)
+            return 0
+        }
+        let out_before = buf_len(out)
+        let next_pos = deflate_decompress_into(inp, pos, n - 8, out, max_out)
+        if next_pos <= pos || next_pos + 8 > n {
+            let _ = buf_free(out)
+            return 0
+        }
+        let want_crc = buf_read_u32_le(inp, next_pos)
+        let want_sz = buf_read_u32_le(inp, next_pos + 4)
+        let got_len = buf_len(out) - out_before
+        let got_crc = buf_crc32_range(out, out_before, got_len)
+        if got_crc != want_crc || got_len & 4294967295 != want_sz {
+            let _ = buf_free(out)
+            return 0
+        }
+        pos = next_pos + 8
+    }
+    return out
+}
+
+fn bit_reverse(v: i64, bits: i64) -> i64 {
+    var r = 0
+    var x = v
+    var i = 0
+    while i < bits {
+        r = r << 1 | x & 1
+        x = ushr(x, 1)
+        i = i + 1
+    }
+    return r
+}
+
+fn bw_put(out: i64, st: i64, val: i64, nbits: i64) -> i64 {
+    var bb = arr_get(st, 0) | (val & (1 << nbits) - 1) << arr_get(st, 1)
+    var bc = arr_get(st, 1) + nbits
+    while bc >= 8 {
+        let _ = buf_push(out, bb & 255)
+        bb = ushr(bb, 8)
+        bc = bc - 8
+    }
+    let _ = arr_set(st, 0, bb)
+    let _ = arr_set(st, 1, bc)
+    return 0
+}
+
+fn bw_flush(out: i64, st: i64) -> i64 {
+    if arr_get(st, 1) > 0 {
+        let _ = buf_push(out, arr_get(st, 0) & 255)
+        let _ = arr_set(st, 0, 0)
+        let _ = arr_set(st, 1, 0)
+    }
+    return 0
+}
+
+pub fn gzip_compress_buf(inp: i64) -> i64 {
+    let n = buf_len(inp)
+    let out = buf_new(n / 2 + 64)
+    let _ = buf_push(out, 31)
+    let _ = buf_push(out, 139)
+    let _ = buf_push(out, 8)
+    let _ = buf_push(out, 0)
+    let _ = buf_push(out, 0)
+    let _ = buf_push(out, 0)
+    let _ = buf_push(out, 0)
+    let _ = buf_push(out, 0)
+    let _ = buf_push(out, 0)
+    let _ = buf_push(out, 3)
+    let lit_code = arr_new(288)
+    let lit_bits = arr_new(288)
+    let _ = arr_resize(lit_code, 288)
+    let _ = arr_resize(lit_bits, 288)
+    var s = 0
+    while s <= 143 {
+        let _ = arr_set(lit_code, s, bit_reverse(48 + s, 8))
+        let _ = arr_set(lit_bits, s, 8)
+        s = s + 1
+    }
+    while s <= 255 {
+        let _ = arr_set(lit_code, s, bit_reverse(400 + (s - 144), 9))
+        let _ = arr_set(lit_bits, s, 9)
+        s = s + 1
+    }
+    while s <= 279 {
+        let _ = arr_set(lit_code, s, bit_reverse(s - 256, 7))
+        let _ = arr_set(lit_bits, s, 7)
+        s = s + 1
+    }
+    while s <= 287 {
+        let _ = arr_set(lit_code, s, bit_reverse(192 + (s - 280), 8))
+        let _ = arr_set(lit_bits, s, 8)
+        s = s + 1
+    }
+    let len_base = arr_new(29)
+    let _ = arr_push(len_base, 3)
+    let _ = arr_push(len_base, 4)
+    let _ = arr_push(len_base, 5)
+    let _ = arr_push(len_base, 6)
+    let _ = arr_push(len_base, 7)
+    let _ = arr_push(len_base, 8)
+    let _ = arr_push(len_base, 9)
+    let _ = arr_push(len_base, 10)
+    let _ = arr_push(len_base, 11)
+    let _ = arr_push(len_base, 13)
+    let _ = arr_push(len_base, 15)
+    let _ = arr_push(len_base, 17)
+    let _ = arr_push(len_base, 19)
+    let _ = arr_push(len_base, 23)
+    let _ = arr_push(len_base, 27)
+    let _ = arr_push(len_base, 31)
+    let _ = arr_push(len_base, 35)
+    let _ = arr_push(len_base, 43)
+    let _ = arr_push(len_base, 51)
+    let _ = arr_push(len_base, 59)
+    let _ = arr_push(len_base, 67)
+    let _ = arr_push(len_base, 83)
+    let _ = arr_push(len_base, 99)
+    let _ = arr_push(len_base, 115)
+    let _ = arr_push(len_base, 131)
+    let _ = arr_push(len_base, 163)
+    let _ = arr_push(len_base, 195)
+    let _ = arr_push(len_base, 227)
+    let _ = arr_push(len_base, 258)
+    let len_extra = arr_new(29)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 0)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 1)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 2)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 3)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 4)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 5)
+    let _ = arr_push(len_extra, 0)
+    let dist_base = arr_new(30)
+    let _ = arr_push(dist_base, 1)
+    let _ = arr_push(dist_base, 2)
+    let _ = arr_push(dist_base, 3)
+    let _ = arr_push(dist_base, 4)
+    let _ = arr_push(dist_base, 5)
+    let _ = arr_push(dist_base, 7)
+    let _ = arr_push(dist_base, 9)
+    let _ = arr_push(dist_base, 13)
+    let _ = arr_push(dist_base, 17)
+    let _ = arr_push(dist_base, 25)
+    let _ = arr_push(dist_base, 33)
+    let _ = arr_push(dist_base, 49)
+    let _ = arr_push(dist_base, 65)
+    let _ = arr_push(dist_base, 97)
+    let _ = arr_push(dist_base, 129)
+    let _ = arr_push(dist_base, 193)
+    let _ = arr_push(dist_base, 257)
+    let _ = arr_push(dist_base, 385)
+    let _ = arr_push(dist_base, 513)
+    let _ = arr_push(dist_base, 769)
+    let _ = arr_push(dist_base, 1025)
+    let _ = arr_push(dist_base, 1537)
+    let _ = arr_push(dist_base, 2049)
+    let _ = arr_push(dist_base, 3073)
+    let _ = arr_push(dist_base, 4097)
+    let _ = arr_push(dist_base, 6145)
+    let _ = arr_push(dist_base, 8193)
+    let _ = arr_push(dist_base, 12289)
+    let _ = arr_push(dist_base, 16385)
+    let _ = arr_push(dist_base, 24577)
+    let dist_extra = arr_new(30)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 0)
+    let _ = arr_push(dist_extra, 1)
+    let _ = arr_push(dist_extra, 1)
+    let _ = arr_push(dist_extra, 2)
+    let _ = arr_push(dist_extra, 2)
+    let _ = arr_push(dist_extra, 3)
+    let _ = arr_push(dist_extra, 3)
+    let _ = arr_push(dist_extra, 4)
+    let _ = arr_push(dist_extra, 4)
+    let _ = arr_push(dist_extra, 5)
+    let _ = arr_push(dist_extra, 5)
+    let _ = arr_push(dist_extra, 6)
+    let _ = arr_push(dist_extra, 6)
+    let _ = arr_push(dist_extra, 7)
+    let _ = arr_push(dist_extra, 7)
+    let _ = arr_push(dist_extra, 8)
+    let _ = arr_push(dist_extra, 8)
+    let _ = arr_push(dist_extra, 9)
+    let _ = arr_push(dist_extra, 9)
+    let _ = arr_push(dist_extra, 10)
+    let _ = arr_push(dist_extra, 10)
+    let _ = arr_push(dist_extra, 11)
+    let _ = arr_push(dist_extra, 11)
+    let _ = arr_push(dist_extra, 12)
+    let _ = arr_push(dist_extra, 12)
+    let _ = arr_push(dist_extra, 13)
+    let _ = arr_push(dist_extra, 13)
+    let len_to_sym = arr_new(259)
+    let _ = arr_resize(len_to_sym, 259)
+    var li = 0
+    while li < 29 {
+        let base = arr_get(len_base, li)
+        let lim = 259
+        var nxt = 259
+        if li + 1 < 29 {
+            nxt = arr_get(len_base, li + 1)
+        }
+        var x = base
+        while x < nxt && x < lim {
+            let _ = arr_set(len_to_sym, x, li)
+            x = x + 1
+        }
+        li = li + 1
+    }
+    let _ = arr_set(len_to_sym, 258, 28)
+    let dist_rev5 = arr_new(30)
+    let _ = arr_resize(dist_rev5, 30)
+    var dri = 0
+    while dri < 30 {
+        let _ = arr_set(dist_rev5, dri, bit_reverse(dri, 5))
+        dri = dri + 1
+    }
+    let dist_small = arr_new(513)
+    let _ = arr_resize(dist_small, 513)
+    var dsi = 1
+    var dcur = 0
+    while dsi <= 512 {
+        while dcur + 1 < 30 && arr_get(dist_base, dcur + 1) <= dsi {
+            dcur = dcur + 1
+        }
+        let _ = arr_set(dist_small, dsi, dcur)
+        dsi = dsi + 1
+    }
+    let out_cap = 10 + n + ushr(n, 2) + 1024
+    let _ = buf_resize(out, out_cap)
+    var out_pos = 10
+    var bb = 3
+    var bc = 3
+    let ht = buf_new(65536)
+    let _ = buf_resize(ht, 65536)
+    let _ = buf_fill(ht, 0, 65536, 255)
+    var pos = 0
+    while pos < n {
+        var best_len = 0
+        var best_dist = 0
+        if pos + 4 <= n {
+            let w4 = buf_read_u32_le(inp, pos)
+            let h = ushr(w4 * 506832829 & 4294967295, 19)
+            let b_off = h << 3
+            let cand0 = buf_read_u32_le(ht, b_off)
+            let cand1 = buf_read_u32_le(ht, b_off + 4)
+            let _ = buf_write_u32_le(ht, b_off + 4, cand0)
+            let _ = buf_write_u32_le(ht, b_off, pos)
+            var max_m = n - pos
+            if max_m > 258 {
+                max_m = 258
+            }
+            if cand0 < pos && pos - cand0 <= 32768 && buf_read_u32_le(inp, cand0) == w4 {
+                var ml = 4
+                while ml + 8 <= max_m {
+                    let diff = buf_read_u64_le(inp, cand0 + ml) ^ buf_read_u64_le(inp, pos + ml)
+                    if diff != 0 {
+                        ml = ml + ushr(ctz64(diff), 3)
+                        break
+                    }
+                    ml = ml + 8
+                }
+                while ml < max_m && buf_get(inp, cand0 + ml) == buf_get(inp, pos + ml) {
+                    ml = ml + 1
+                }
+                best_len = ml
+                best_dist = pos - cand0
+            }
+            if best_len < 64 && cand1 < pos && pos - cand1 <= 32768 && buf_read_u32_le(inp, cand1) == w4 {
+                var ml = 4
+                while ml + 8 <= max_m {
+                    let diff = buf_read_u64_le(inp, cand1 + ml) ^ buf_read_u64_le(inp, pos + ml)
+                    if diff != 0 {
+                        ml = ml + ushr(ctz64(diff), 3)
+                        break
+                    }
+                    ml = ml + 8
+                }
+                while ml < max_m && buf_get(inp, cand1 + ml) == buf_get(inp, pos + ml) {
+                    ml = ml + 1
+                }
+                if ml > best_len {
+                    best_len = ml
+                    best_dist = pos - cand1
+                }
+            }
+        }
+        if best_len >= 4 {
+            let sym_i = arr_get(len_to_sym, best_len)
+            let lsym = 257 + sym_i
+            let lc = arr_get(lit_code, lsym)
+            let lb = arr_get(lit_bits, lsym)
+            bb = bb | lc << bc
+            bc = bc + lb
+            let lex = arr_get(len_extra, sym_i)
+            if lex > 0 {
+                bb = bb | best_len - arr_get(len_base, sym_i) << bc
+                bc = bc + lex
+            }
+            var di = 0
+            if best_dist <= 512 {
+                di = arr_get(dist_small, best_dist)
+            } else {
+                var lo = 18
+                var hi_d = 29
+                while lo < hi_d {
+                    let mid = (lo + hi_d + 1) / 2
+                    if arr_get(dist_base, mid) <= best_dist {
+                        lo = mid
+                    } else {
+                        hi_d = mid - 1
+                    }
+                }
+                di = lo
+            }
+            bb = bb | arr_get(dist_rev5, di) << bc
+            bc = bc + 5
+            let dex = arr_get(dist_extra, di)
+            if dex > 0 {
+                bb = bb | best_dist - arr_get(dist_base, di) << bc
+                bc = bc + dex
+            }
+            if bc >= 32 {
+                let _ = buf_write_u32_le(out, out_pos, bb)
+                out_pos = out_pos + 4
+                bb = ushr(bb, 32)
+                bc = bc - 32
+            }
+            if pos + 5 <= n {
+                let kp = pos + 1
+                let kw = buf_read_u32_le(inp, kp)
+                let kh = ushr(kw * 506832829 & 4294967295, 19) << 3
+                let kc0 = buf_read_u32_le(ht, kh)
+                let _ = buf_write_u32_le(ht, kh + 4, kc0)
+                let _ = buf_write_u32_le(ht, kh, kp)
+            }
+            pos = pos + best_len
+        } else {
+            let lit = buf_get(inp, pos)
+            bb = bb | arr_get(lit_code, lit) << bc
+            bc = bc + arr_get(lit_bits, lit)
+            if bc >= 32 {
+                let _ = buf_write_u32_le(out, out_pos, bb)
+                out_pos = out_pos + 4
+                bb = ushr(bb, 32)
+                bc = bc - 32
+            }
+            pos = pos + 1
+        }
+    }
+    bb = bb | arr_get(lit_code, 256) << bc
+    bc = bc + arr_get(lit_bits, 256)
+    while bc >= 8 {
+        let _ = buf_set(out, out_pos, bb & 255)
+        out_pos = out_pos + 1
+        bb = ushr(bb, 8)
+        bc = bc - 8
+    }
+    if bc > 0 {
+        let _ = buf_set(out, out_pos, bb & 255)
+        out_pos = out_pos + 1
+    }
+    let crc = buf_crc32(inp)
+    let _ = buf_resize(out, out_pos + 8)
+    let _ = buf_write_u32_le(out, out_pos, crc)
+    let _ = buf_write_u32_le(out, out_pos + 4, n & 4294967295)
+    let _ = buf_free(ht)
+    let _ = arr_free(dist_rev5)
+    let _ = arr_free(dist_small)
+    let _ = arr_free(lit_code)
+    let _ = arr_free(lit_bits)
+    let _ = arr_free(len_to_sym)
+    let _ = arr_free(len_base)
+    let _ = arr_free(len_extra)
+    let _ = arr_free(dist_base)
+    let _ = arr_free(dist_extra)
+    return out
+}
+
+pub fn tek_gzip(mode: i64, args: StrVec) -> i64 {
+    var decomp = 0
+    var to_stdout = 0
+    var keep = 0
+    if mode == 1 {
+        decomp = 1
+    }
+    if mode == 2 {
+        decomp = 1
+        to_stdout = 1
+    }
+    let files = svec_new()
+    for a in args {
+        if a.eq("-d") == 1 || a.eq("--decompress") == 1 {
+            decomp = 1
+        } else if a.eq("-c") == 1 || a.eq("--stdout") == 1 {
+            to_stdout = 1
+        } else if a.eq("-k") == 1 || a.eq("--keep") == 1 {
+            keep = 1
+        } else if a.eq("-f") == 1 || a.eq("--force") == 1 {
+            keep = keep
+        } else if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 100 {
+                    decomp = 1
+                } else if c == 99 {
+                    to_stdout = 1
+                } else if c == 107 {
+                    keep = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+        to_stdout = 1
+    }
+    let max_out = 536870912
+    var rc = 0
+    for f in files {
+        let inp = buf_read_file(f)
+        if inp == 0 {
+            let _ = eprint_str(f"gzip: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        var res = 0
+        if decomp == 1 {
+            res = gzip_decompress_buf(inp, max_out)
+            if res == 0 {
+                let _ = eprint_str(f"gzip: {f}: invalid or oversized gzip stream")
+                let _ = buf_free(inp)
+                rc = 1
+                continue
+            }
+        } else {
+            res = gzip_compress_buf(inp)
+        }
+        let _ = buf_free(inp)
+        if to_stdout == 1 || f.eq("-") == 1 {
+            let _ = buf_write_stdout(res)
+        } else if decomp == 1 {
+            var out_p = f"{f}.out"
+            if f.ends_with(".gz") == 1 {
+                out_p = f.slice(0, f.len() - 3)
+            }
+            if buf_write_file(out_p, res) == 0 {
+                let _ = eprint_str(f"gzip: failed to write `{out_p}`")
+                rc = 1
+            } else if keep == 0 {
+                let _ = fs_remove(f)
+            }
+        } else {
+            let out_p = f"{f}.gz"
+            if buf_write_file(out_p, res) == 0 {
+                let _ = eprint_str(f"gzip: failed to write `{out_p}`")
+                rc = 1
+            } else if keep == 0 {
+                let _ = fs_remove(f)
+            }
+        }
+        let _ = buf_free(res)
+    }
+    return rc
+}
+
+fn tar_write_octal(hdr: i64, off: i64, width: i64, val: i64) -> i64 {
+    var v = val
+    if v < 0 {
+        v = 0
+    }
+    let _ = buf_set(hdr, off + width - 1, 0)
+    var i = width - 2
+    while i >= 0 {
+        let _ = buf_set(hdr, off + i, 48 + (v & 7))
+        v = ushr(v, 3)
+        i = i - 1
+    }
+    return 0
+}
+
+fn tar_parse_octal(b: i64, off: i64, width: i64) -> i64 {
+    var v = 0
+    var i = 0
+    while i < width {
+        let c = buf_get(b, off + i)
+        if c == 0 {
+            break
+        }
+        if c >= 48 && c <= 55 {
+            v = v << 3 | c - 48
+        }
+        i = i + 1
+    }
+    return v
+}
+
+fn tar_read_cstr(b: i64, off: i64, max_len: i64) -> Str {
+    var n = 0
+    while n < max_len && buf_get(b, off + n) != 0 {
+        n = n + 1
+    }
+    if n == 0 {
+        return ""
+    }
+    return buf_to_str(b, off, n)
+}
+
+fn tar_parent_confined(root_real: Str, out_path: Str) -> i64 {
+    if root_real.len() == 0 {
+        return 0
+    }
+    var cur = path_dirname(out_path)
+    var steps = 0
+    while cur.len() > 0 && steps < 64 {
+        let rp = fs_realpath(cur)
+        if rp.len() > 0 {
+            if rp.eq(root_real) == 1 || rp.starts_with(f"{root_real}/") == 1 {
+                return 1
+            }
+            return 0
+        }
+        let nxt = path_dirname(cur)
+        if nxt.eq(cur) == 1 {
+            break
+        }
+        cur = nxt
+        steps = steps + 1
+    }
+    return 0
+}
+
+fn tar_sanitize_rel(raw: Str) -> Str {
+    var p = raw
+    while p.starts_with("./") == 1 {
+        p = p.slice(2, p.len())
+    }
+    if p.len() == 0 || p.starts_with("/") == 1 {
+        return ""
+    }
+    let n = p.split_count("/")
+    var i = 0
+    while i < n {
+        let seg = p.split_get("/", i)
+        if seg.eq("..") == 1 {
+            return ""
+        }
+        i = i + 1
+    }
+    return p
+}
+
+fn tar_append_entry(archive: i64, rel_name: Str, full_path: Str) -> i64 {
+    let hdr = buf_new(512)
+    let _ = buf_resize(hdr, 512)
+    let nb = buf_from_str(rel_name)
+    var nlen = buf_len(nb)
+    if nlen > 100 {
+        nlen = 100
+    }
+    var i = 0
+    while i < nlen {
+        let _ = buf_set(hdr, i, buf_get(nb, i))
+        i = i + 1
+    }
+    let _ = buf_free(nb)
+    let is_dir = fs_stat_is_dir(full_path)
+    let is_sym = fs_stat_is_symlink(full_path)
+    let mode = fs_stat_mode(full_path) & 511
+    let uid = fs_stat_uid(full_path)
+    let gid = fs_stat_gid(full_path)
+    let mtime = fs_stat_mtime(full_path)
+    var fdata = 0
+    var fsize = 0
+    var tflag = 48
+    if is_sym == 1 {
+        tflag = 50
+        let tgt = fs_readlink(full_path)
+        let tb = buf_from_str(tgt)
+        var tl = buf_len(tb)
+        if tl > 100 {
+            tl = 100
+        }
+        i = 0
+        while i < tl {
+            let _ = buf_set(hdr, 157 + i, buf_get(tb, i))
+            i = i + 1
+        }
+        let _ = buf_free(tb)
+    } else if is_dir == 1 {
+        tflag = 53
+    } else {
+        fdata = buf_read_file(full_path)
+        if fdata != 0 {
+            fsize = buf_len(fdata)
+        }
+    }
+    let _ = tar_write_octal(hdr, 100, 8, mode)
+    let _ = tar_write_octal(hdr, 108, 8, uid)
+    let _ = tar_write_octal(hdr, 116, 8, gid)
+    let _ = tar_write_octal(hdr, 124, 12, fsize)
+    let _ = tar_write_octal(hdr, 136, 12, mtime)
+    i = 0
+    while i < 8 {
+        let _ = buf_set(hdr, 148 + i, 32)
+        i = i + 1
+    }
+    let _ = buf_set(hdr, 156, tflag)
+    let _ = buf_set(hdr, 257, 117)
+    let _ = buf_set(hdr, 258, 115)
+    let _ = buf_set(hdr, 259, 116)
+    let _ = buf_set(hdr, 260, 97)
+    let _ = buf_set(hdr, 261, 114)
+    let _ = buf_set(hdr, 262, 0)
+    let _ = buf_set(hdr, 263, 48)
+    let _ = buf_set(hdr, 264, 48)
+    var csum = 0
+    i = 0
+    while i < 512 {
+        csum = csum + buf_get(hdr, i)
+        i = i + 1
+    }
+    let _ = tar_write_octal(hdr, 148, 7, csum)
+    let _ = buf_set(hdr, 155, 32)
+    let _ = buf_push_buf(archive, hdr, 0, 512)
+    let _ = buf_free(hdr)
+    if fdata != 0 {
+        let _ = buf_push_buf(archive, fdata, 0, fsize)
+        let _ = buf_free(fdata)
+        let rem = fsize & 511
+        if rem > 0 {
+            let pad = 512 - rem
+            let _ = buf_resize(archive, buf_len(archive) + pad)
+        }
+    }
+    return 0
+}
+
+pub fn tek_tar(args: StrVec) -> i64 {
+    var mode_c = 0
+    var mode_x = 0
+    var mode_t = 0
+    var use_gz = 0
+    var verbose = 0
+    var archive_file = "-"
+    var chdir = ""
+    let items = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-C") == 1 && i + 1 < args.len() {
+            i = i + 1
+            chdir = args.get(i)
+        } else if a.eq("-f") == 1 && i + 1 < args.len() {
+            i = i + 1
+            archive_file = args.get(i)
+        } else if (a.starts_with("-") == 1 || i == 0) && a.len() > 1 && items.len() == 0 && a.starts_with("--") == 0 {
+            var k = 0
+            if a.starts_with("-") == 1 {
+                k = 1
+            }
+            var take_f = 0
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 99 {
+                    mode_c = 1
+                } else if c == 120 {
+                    mode_x = 1
+                } else if c == 116 {
+                    mode_t = 1
+                } else if c == 122 {
+                    use_gz = 1
+                } else if c == 118 {
+                    verbose = 1
+                } else if c == 102 {
+                    take_f = 1
+                }
+                k = k + 1
+            }
+            if take_f == 1 && i + 1 < args.len() {
+                i = i + 1
+                archive_file = args.get(i)
+            }
+        } else {
+            let _ = items.push(a)
+        }
+        i = i + 1
+    }
+    if mode_c == 1 {
+        let archive = buf_new(65536)
+        for item in items {
+            var full = item
+            if chdir.len() > 0 {
+                full = path_join(chdir, item)
+            }
+            if fs_stat_is_dir(full) == 1 {
+                let walked = fs_walk(full)
+                for wp in walked {
+                    var rel = wp
+                    if chdir.len() > 0 && wp.starts_with(f"{chdir}/") == 1 {
+                        rel = wp.slice(chdir.len() + 1, wp.len())
+                    }
+                    if verbose == 1 {
+                        let _ = eprint_str(rel)
+                    }
+                    let _ = tar_append_entry(archive, rel, wp)
+                }
+            } else if fs_exists_str(full) == 1 {
+                if verbose == 1 {
+                    let _ = eprint_str(item)
+                }
+                let _ = tar_append_entry(archive, item, full)
+            } else {
+                let _ = eprint_str(f"tar: {full}: Cannot stat: No such file or directory")
+                let _ = buf_free(archive)
+                return 1
+            }
+        }
+        let _ = buf_resize(archive, buf_len(archive) + 1024)
+        var final_buf = archive
+        if use_gz == 1 {
+            final_buf = gzip_compress_buf(archive)
+            let _ = buf_free(archive)
+        }
+        var ok = 1
+        if archive_file.eq("-") == 1 {
+            let _ = buf_write_stdout(final_buf)
+        } else {
+            ok = buf_write_file(archive_file, final_buf)
+        }
+        let _ = buf_free(final_buf)
+        if ok == 0 {
+            let _ = eprint_str(f"tar: failed to write `{archive_file}`")
+            return 1
+        }
+        return 0
+    }
+    let raw = buf_read_file(archive_file)
+    if raw == 0 {
+        let _ = eprint_str(f"tar: {archive_file}: Cannot open")
+        return 1
+    }
+    var tar_buf = raw
+    if use_gz == 1 || buf_len(raw) >= 2 && buf_get(raw, 0) == 31 && buf_get(raw, 1) == 139 {
+        tar_buf = gzip_decompress_buf(raw, 536870912)
+        let _ = buf_free(raw)
+        if tar_buf == 0 {
+            let _ = eprint_str(f"tar: {archive_file}: invalid gzip archive")
+            return 1
+        }
+    }
+    var root_dir = "."
+    if chdir.len() > 0 {
+        let _ = fs_mkdir_all(chdir)
+        root_dir = chdir
+    }
+    if mode_x == 1 {
+        let _ = fs_mkdir_all(root_dir)
+    }
+    let root_real = fs_realpath(root_dir)
+    if mode_x == 1 && root_real.len() == 0 {
+        let _ = eprint_str(f"tar: failed to resolve extraction root `{root_dir}`")
+        let _ = buf_free(tar_buf)
+        return 1
+    }
+    let n = buf_len(tar_buf)
+    var off = 0
+    var next_long_name = ""
+    while off + 512 <= n {
+        var all_zero = 1
+        var z = 0
+        while z < 512 {
+            if buf_get(tar_buf, off + z) != 0 {
+                all_zero = 0
+                break
+            }
+            z = z + 1
+        }
+        if all_zero == 1 {
+            break
+        }
+        let want_csum = tar_parse_octal(tar_buf, off + 148, 8)
+        var got_csum = 0
+        var ci = 0
+        while ci < 512 {
+            if ci >= 148 && ci < 156 {
+                got_csum = got_csum + 32
+            } else {
+                got_csum = got_csum + buf_get(tar_buf, off + ci)
+            }
+            ci = ci + 1
+        }
+        if got_csum != want_csum {
+            let _ = eprint_str("tar: invalid header checksum")
+            let _ = buf_free(tar_buf)
+            return 1
+        }
+        var ename = tar_read_cstr(tar_buf, off, 100)
+        let prefix = tar_read_cstr(tar_buf, off + 345, 155)
+        if prefix.len() > 0 {
+            ename = f"{prefix}/{ename}"
+        }
+        if next_long_name.len() > 0 {
+            ename = next_long_name
+            next_long_name = ""
+        }
+        let fmode = tar_parse_octal(tar_buf, off + 100, 8) & 511
+        let fsize = tar_parse_octal(tar_buf, off + 124, 12)
+        if fsize < 0 || fsize > 536870912 {
+            let _ = eprint_str(f"tar: rejecting oversized entry `{ename}`")
+            let _ = buf_free(tar_buf)
+            return 1
+        }
+        let tflag = buf_get(tar_buf, off + 156)
+        let data_off = off + 512
+        let blocks = (fsize + 511) / 512
+        off = data_off + blocks * 512
+        if data_off + fsize > n {
+            break
+        }
+        if tflag == 76 {
+            next_long_name = tar_read_cstr(tar_buf, data_off, fsize)
+            continue
+        }
+        if tflag == 120 || tflag == 103 {
+            continue
+        }
+        if mode_t == 1 {
+            let _ = stdout_write(f"{ename}\n")
+        } else if mode_x == 1 {
+            let safe_rel = tar_sanitize_rel(ename)
+            if safe_rel.len() == 0 {
+                let _ = eprint_str(f"tar: rejecting unsafe path `{ename}`")
+                let _ = buf_free(tar_buf)
+                return 1
+            }
+            let out_path = path_join(root_dir, safe_rel)
+            if verbose == 1 {
+                let _ = stdout_write(f"{safe_rel}\n")
+            }
+            if tflag == 53 {
+                if tar_parent_confined(root_real, out_path) == 0 {
+                    let _ = eprint_str(f"tar: rejecting symlink escape directory `{safe_rel}`")
+                    let _ = buf_free(tar_buf)
+                    return 1
+                }
+                let _ = fs_mkdir_all(out_path)
+            } else if tflag == 49 {
+                let _ = eprint_str(f"tar: skipping unsupported hardlink `{safe_rel}`")
+                continue
+            } else if tflag == 50 {
+                let link_tgt = tar_read_cstr(tar_buf, data_off - 512 + 157, 100)
+                if link_tgt.len() == 0 || link_tgt.starts_with("/") == 1 || link_tgt.contains("..") == 1 {
+                    let _ = eprint_str(f"tar: rejecting unsafe symlink `{safe_rel}` -> `{link_tgt}`")
+                    let _ = buf_free(tar_buf)
+                    return 1
+                }
+                if tar_parent_confined(root_real, out_path) == 0 {
+                    let _ = eprint_str(f"tar: rejecting symlink escape `{safe_rel}`")
+                    let _ = buf_free(tar_buf)
+                    return 1
+                }
+                let parent = path_dirname(out_path)
+                if parent.len() > 0 {
+                    let _ = fs_mkdir_all(parent)
+                }
+                let par_real = fs_realpath(parent)
+                if par_real.len() == 0 || par_real.eq(root_real) == 0 && par_real.starts_with(f"{root_real}/") == 0 {
+                    let _ = eprint_str(f"tar: rejecting symlink escape `{safe_rel}`")
+                    let _ = buf_free(tar_buf)
+                    return 1
+                }
+                let _ = fs_remove(out_path)
+                let _ = fs_symlink(link_tgt, out_path)
+            } else {
+                if tar_parent_confined(root_real, out_path) == 0 {
+                    let _ = eprint_str(f"tar: rejecting symlink escape `{safe_rel}`")
+                    let _ = buf_free(tar_buf)
+                    return 1
+                }
+                let parent = path_dirname(out_path)
+                if parent.len() > 0 {
+                    let _ = fs_mkdir_all(parent)
+                }
+                let par_real = fs_realpath(parent)
+                if par_real.len() == 0 || par_real.eq(root_real) == 0 && par_real.starts_with(f"{root_real}/") == 0 {
+                    let _ = eprint_str(f"tar: rejecting symlink escape `{safe_rel}`")
+                    let _ = buf_free(tar_buf)
+                    return 1
+                }
+                if fs_stat_is_symlink(out_path) == 1 {
+                    let _ = fs_remove(out_path)
+                }
+                let fbuf = buf_new(fsize + 1)
+                let _ = buf_push_buf(fbuf, tar_buf, data_off, fsize)
+                let _ = buf_write_file(out_path, fbuf)
+                let _ = buf_free(fbuf)
+                if fmode > 0 {
+                    let _ = fs_chmod(out_path, fmode)
+                }
+            }
+        }
+    }
+    let _ = stdout_flush()
+    let _ = buf_free(tar_buf)
+    return 0
+}
+
+fn make_test_tar_hdr(name: Str, tflag: i64, size: i64, link_tgt: Str) -> i64 {
+    let hdr = buf_new(512)
+    let _ = buf_resize(hdr, 512)
+    let nb = buf_from_str(name)
+    var i = 0
+    while i < buf_len(nb) && i < 100 {
+        let _ = buf_set(hdr, i, buf_get(nb, i))
+        i = i + 1
+    }
+    let _ = buf_free(nb)
+    let _ = tar_write_octal(hdr, 100, 8, 420)
+    let _ = tar_write_octal(hdr, 124, 12, size)
+    let _ = buf_set(hdr, 156, tflag)
+    if link_tgt.len() > 0 {
+        let lb = buf_from_str(link_tgt)
+        i = 0
+        while i < buf_len(lb) && i < 100 {
+            let _ = buf_set(hdr, 157 + i, buf_get(lb, i))
+            i = i + 1
+        }
+        let _ = buf_free(lb)
+    }
+    let _ = buf_set(hdr, 257, 117)
+    let _ = buf_set(hdr, 258, 115)
+    let _ = buf_set(hdr, 259, 116)
+    let _ = buf_set(hdr, 260, 97)
+    let _ = buf_set(hdr, 261, 114)
+    let _ = buf_set(hdr, 262, 0)
+    let _ = buf_set(hdr, 263, 48)
+    let _ = buf_set(hdr, 264, 48)
+    i = 148
+    while i < 156 {
+        let _ = buf_set(hdr, i, 32)
+        i = i + 1
+    }
+    var csum = 0
+    i = 0
+    while i < 512 {
+        csum = csum + buf_get(hdr, i)
+        i = i + 1
+    }
+    let _ = tar_write_octal(hdr, 148, 7, csum)
+    let _ = buf_set(hdr, 155, 32)
+    return hdr
+}
+
+test "tar_sanitize_rel_rejects_traversal_and_absolute" {
+    assert_str_eq(tar_sanitize_rel("./a/b.txt"), "a/b.txt")
+    assert_str_eq(tar_sanitize_rel("././nested/file"), "nested/file")
+    assert_str_eq(tar_sanitize_rel("../escape.txt"), "")
+    assert_str_eq(tar_sanitize_rel("a/../../escape.txt"), "")
+    assert_str_eq(tar_sanitize_rel("/etc/passwd"), "")
+    assert_str_eq(tar_sanitize_rel(""), "")
+}
+
+test "gzip_roundtrip_bounds_and_safe_replace" {
+    let payload = "tekbox gzip pure tektite RFC 1951/1952 test payload! "
+    let big = buf_new(4096)
+    var i = 0
+    while i < 64 {
+        let _ = buf_push_str(big, payload)
+        i = i + 1
+    }
+    let comp = gzip_compress_buf(big)
+    assert(comp != 0)
+    assert(buf_len(comp) < buf_len(big))
+    assert_eq(buf_get(comp, 0), 31)
+    assert_eq(buf_get(comp, 1), 139)
+    let decomp = gzip_decompress_buf(comp, 1048576)
+    assert(decomp != 0)
+    assert_eq(buf_len(decomp), buf_len(big))
+    assert_str_eq(buf_to_str(decomp, 0, 53), payload)
+    assert_eq(gzip_decompress_buf(comp, 16), 0)
+    let bad = buf_from_str("not-a-gzip-stream")
+    assert_eq(gzip_decompress_buf(bad, 1024), 0)
+    let _ = buf_free(big)
+    let _ = buf_free(comp)
+    let _ = buf_free(decomp)
+    let _ = buf_free(bad)
+    let dir = test_tempdir()
+    let sample = path_join(dir, "sample.txt")
+    let _ = fs_write_str(sample, "hello safe replace gzip\n")
+    let gz_args = svec_new()
+    let _ = gz_args.push("-k")
+    let _ = gz_args.push(sample)
+    assert_eq(tek_gzip(0, gz_args), 0)
+    assert_eq(fs_exists_str(sample), 1)
+    assert_eq(fs_exists_str(f"{sample}.gz"), 1)
+    let corrupt = path_join(dir, "corrupt.gz")
+    let _ = fs_write_str(corrupt, "not gzip bytes")
+    let bad_args = svec_new()
+    let _ = bad_args.push(corrupt)
+    assert_eq(tek_gzip(1, bad_args), 1)
+    assert_eq(fs_exists_str(corrupt), 1)
+}
+
+test "tar_roundtrip_and_zipslip_symlink_rejection" {
+    let dir = test_tempdir()
+    let src_dir = path_join(dir, "src")
+    let sub_dir = path_join(src_dir, "nested")
+    let out_dir = path_join(dir, "out")
+    let _ = fs_mkdir_all(sub_dir)
+    let _ = fs_mkdir_all(out_dir)
+    let _ = fs_write_str(path_join(src_dir, "hello.txt"), "hello tar\n")
+    let _ = fs_write_str(path_join(sub_dir, "deep.txt"), "deep payload\n")
+    let archive = path_join(dir, "bundle.tar.gz")
+    let c_args = svec_new()
+    let _ = c_args.push("-czf")
+    let _ = c_args.push(archive)
+    let _ = c_args.push("-C")
+    let _ = c_args.push(src_dir)
+    let _ = c_args.push("hello.txt")
+    let _ = c_args.push("nested")
+    assert_eq(tek_tar(c_args), 0)
+    let x_args = svec_new()
+    let _ = x_args.push("-xzf")
+    let _ = x_args.push(archive)
+    let _ = x_args.push("-C")
+    let _ = x_args.push(out_dir)
+    assert_eq(tek_tar(x_args), 0)
+    assert_str_eq(fs_read_str(path_join(out_dir, "hello.txt")), "hello tar\n")
+    assert_str_eq(fs_read_str(path_join(out_dir, "nested/deep.txt")), "deep payload\n")
+    let evil_tar = path_join(dir, "zipslip.tar")
+    let evil_buf = buf_new(2048)
+    let hdr = make_test_tar_hdr("../escape.txt", 48, 3, "")
+    let _ = buf_push_buf(evil_buf, hdr, 0, 512)
+    let _ = buf_free(hdr)
+    let body = buf_new(512)
+    let _ = buf_resize(body, 512)
+    let _ = buf_set(body, 0, 112)
+    let _ = buf_set(body, 1, 119)
+    let _ = buf_set(body, 2, 110)
+    let _ = buf_push_buf(evil_buf, body, 0, 512)
+    let _ = buf_free(body)
+    let _ = buf_resize(evil_buf, buf_len(evil_buf) + 1024)
+    let _ = buf_write_file(evil_tar, evil_buf)
+    let _ = buf_free(evil_buf)
+    let jail = path_join(dir, "jail")
+    let _ = fs_mkdir_all(jail)
+    let ex_args = svec_new()
+    let _ = ex_args.push("-xf")
+    let _ = ex_args.push(evil_tar)
+    let _ = ex_args.push("-C")
+    let _ = ex_args.push(jail)
+    assert_eq(tek_tar(ex_args), 1)
+    assert_eq(fs_exists_str(path_join(dir, "escape.txt")), 0)
+    let sym_tar = path_join(dir, "badlink.tar")
+    let sym_buf = buf_new(1536)
+    let shdr = make_test_tar_hdr("badlink", 50, 0, "/etc/passwd")
+    let _ = buf_push_buf(sym_buf, shdr, 0, 512)
+    let _ = buf_free(shdr)
+    let _ = buf_resize(sym_buf, buf_len(sym_buf) + 1024)
+    let _ = buf_write_file(sym_tar, sym_buf)
+    let _ = buf_free(sym_buf)
+    let sx_args = svec_new()
+    let _ = sx_args.push("-xf")
+    let _ = sx_args.push(sym_tar)
+    let _ = sx_args.push("-C")
+    let _ = sx_args.push(jail)
+    assert_eq(tek_tar(sx_args), 1)
+    assert_eq(fs_exists_str(path_join(jail, "badlink")), 0)
+}
+
+bench "gzip_roundtrip_32kb" {
+    let data = buf_new(32768)
+    var i = 0
+    while i < 512 {
+        let _ = buf_push_str(data, "2026-12-20 INFO tekbox benchmark gzip stream payload line 012345\n")
+        i = i + 1
+    }
+    let comp = gzip_compress_buf(data)
+    let dec = gzip_decompress_buf(comp, 1048576)
+    let _ = buf_free(dec)
+    let _ = buf_free(comp)
+    let _ = buf_free(data)
+}

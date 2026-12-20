@@ -1,0 +1,944 @@
+#!/usr/bin/env -S tektite run
+//! tekbox — Native Tektite multi-call static Swiss Army knife (130 Unix + POSIX sh + moreutils + net + jq + archive + rescue applets in one static musl ELF!).
+//!
+//! Works THREE ways:
+//!   1. Subcommand mode:  `tekbox sh`, `tekbox ls -lhrt`, `tekbox ip -br addr`, `tekbox jq -r '.name'`
+//!   2. BusyBox symlinks: `tekbox --install /usr/local/bin` (creates all 130 symlinks dispatching on `cli_argv0()`)
+//!   3. Built-in help:    `tekbox <applet> --help` or `tekbox help <applet>`
+import text_applets
+import fs_applets
+import more_applets
+import swiss_applets
+import native_crypto
+import native_text
+import native_sys
+import native_more
+import native_proc
+import native_archive
+import native_lang
+import native_net
+import native_zstd
+import native_explore
+
+pub fn sys_applet(name: Str, args: StrVec) -> i64
+    needs { SysRaw }
+{
+    trusted {
+        return swiss_dispatch(name, args)
+    }
+}
+
+pub fn all_applets_csv() -> Str {
+    return "cat,wc,head,tail,sort,uniq,cut,grep,tee,seq,echo,yes,ls,stat,find,fd,cp,mv,rm,mkdir,chmod,sha256sum,basename,dirname,pwd,env,true,false,sponge,ts,combine,isutf8,chronic,ifne,pee,mispipe,errno,parallel,which,kill,hex,xxd,file,ps,base64,base32,base58,dig,tr,tac,xargs,du,ncdu,sleep,touch,ln,realpath,date,uname,df,id,whoami,hostname,nproc,uptime,readlink,mktemp,timeout,watch,strings,diff,tree,shuf,rev,nl,paste,comm,split,md5sum,sha1sum,sha512sum,cksum,nc,curl,jq,gzip,gunzip,zcat,zstd,unzstd,zstdcat,tar,ss,free,pgrep,pkill,column,envsubst,printf,sed,awk,uuid,jwt,serve,b3sum,sh,test,[,expr,clear,tty,ping,route,ip,arp,traceroute,netstat,dd,mount,umount,lsof,top,chown,rmdir,cmp,sysctl,dmesg,chroot,nohup,od"
+}
+
+pub fn is_applet(name: Str) -> i64 {
+    if name.len() == 0 || name.contains(",") == 1 {
+        return 0
+    }
+    let hay = f",{all_applets_csv()},"
+    return hay.contains(f",{name},")
+}
+
+pub fn is_extended_applet(name: Str) -> i64 {
+    if name.len() == 0 || name.contains(",") == 1 {
+        return 0
+    }
+    let hay = ",df,timeout,watch,curl,sh,ping,ip,traceroute,umount,chown,dmesg,chroot,nohup,"
+    return hay.contains(f",{name},")
+}
+
+pub fn supports_short_h_help(name: Str) -> i64 {
+    if name.eq("ls") == 1 || name.eq("du") == 1 || name.eq("df") == 1 || name.eq("tree") == 1 || name.eq("free") == 1 || name.eq("grep") == 1 || name.eq("echo") == 1 || name.eq("yes") == 1 || name.eq("printf") == 1 || name.eq("chown") == 1 || name.eq("sh") == 1 || name.eq("test") == 1 || name.eq("[") == 1 || name.eq("expr") == 1 {
+        return 0
+    }
+    return 1
+}
+
+pub fn is_wrapper_applet(name: Str) -> i64 {
+    if name.eq("timeout") == 1 || name.eq("watch") == 1 || name.eq("chronic") == 1 || name.eq("ifne") == 1 || name.eq("parallel") == 1 || name.eq("xargs") == 1 || name.eq("pee") == 1 || name.eq("mispipe") == 1 || name.eq("chroot") == 1 || name.eq("nohup") == 1 {
+        return 1
+    }
+    return 0
+}
+
+pub fn wants_applet_help(name: Str, args: StrVec) -> i64 {
+    if name.eq("echo") == 1 || name.eq("yes") == 1 || name.eq("sh") == 1 || name.eq("test") == 1 || name.eq("[") == 1 {
+        return 0
+    }
+    let short_h = supports_short_h_help(name)
+    let wrapper = is_wrapper_applet(name)
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("--") == 1 {
+            return 0
+        }
+        if a.eq("--help") == 1 {
+            return 1
+        }
+        if short_h == 1 && a.eq("-h") == 1 {
+            return 1
+        }
+        if wrapper == 1 && a.starts_with("-") == 0 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+pub fn tekbox_version() -> Str {
+    return "0.1.0"
+}
+
+pub fn wants_applet_version(name: Str, args: StrVec) -> i64 {
+    if name.eq("echo") == 1 || name.eq("yes") == 1 || name.eq("printf") == 1 || name.eq("sh") == 1 || name.eq("test") == 1 || name.eq("[") == 1 || name.eq("expr") == 1 {
+        return 0
+    }
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("--") == 1 {
+            return 0
+        }
+        if a.eq("--version") == 1 {
+            return 1
+        }
+        if a.starts_with("-") == 0 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+pub fn dispatch_applet(name: Str, args: StrVec) -> i64
+    needs { SysRaw }
+{
+    if wants_applet_help(name, args) == 1 {
+        let _ = stdout_write(swiss_applet_help(name))
+        let _ = stdout_flush()
+        return 0
+    }
+    if wants_applet_version(name, args) == 1 {
+        let _ = stdout_write(f"{name} (tekbox {tekbox_version()})\n")
+        let _ = stdout_flush()
+        return 0
+    }
+    if name.eq("cksum") == 1 {
+        return tek_cksum(args)
+    }
+    if name.eq("md5sum") == 1 {
+        return tek_md5sum(args)
+    }
+    if name.eq("sha1sum") == 1 {
+        return tek_sha1sum(args)
+    }
+    if name.eq("b3sum") == 1 {
+        return tek_b3sum(args)
+    }
+    if name.eq("base64") == 1 {
+        return tek_base64(args)
+    }
+    if name.eq("base32") == 1 {
+        return tek_base32(args)
+    }
+    if name.eq("base58") == 1 {
+        return tek_base58(args)
+    }
+    if name.eq("rev") == 1 {
+        return tek_rev(args)
+    }
+    if name.eq("tac") == 1 {
+        return tek_tac(args)
+    }
+    if name.eq("tr") == 1 {
+        return tek_tr(args)
+    }
+    if name.eq("isutf8") == 1 {
+        return tek_isutf8(args)
+    }
+    if name.eq("strings") == 1 {
+        return tek_strings(args)
+    }
+    if name.eq("wc") == 1 {
+        return tek_wc(args)
+    }
+    if name.eq("head") == 1 {
+        return tek_head(args)
+    }
+    if name.eq("tail") == 1 {
+        for a in args {
+            if a.eq("-f") == 1 || a.eq("--follow") == 1 {
+                return sys_applet("tail_ext", args)
+            }
+        }
+        return tek_tail_static(args)
+    }
+    if name.eq("nl") == 1 {
+        return tek_nl(args)
+    }
+    if name.eq("uniq") == 1 {
+        return tek_uniq(args)
+    }
+    if name.eq("cut") == 1 {
+        return tek_cut(args)
+    }
+    if name.eq("paste") == 1 {
+        return tek_paste(args)
+    }
+    if name.eq("comm") == 1 {
+        return tek_comm(args)
+    }
+    if name.eq("split") == 1 {
+        return tek_split(args)
+    }
+    if name.eq("shuf") == 1 {
+        return tek_shuf(args)
+    }
+    if name.eq("column") == 1 {
+        return tek_column(args)
+    }
+    if name.eq("envsubst") == 1 {
+        return tek_envsubst(args)
+    }
+    if name.eq("cmp") == 1 {
+        return tek_cmp(args)
+    }
+    if name.eq("od") == 1 {
+        return tek_od(args)
+    }
+    if name.eq("hex") == 1 || name.eq("xxd") == 1 {
+        return tek_xxd(args)
+    }
+    if name.eq("dd") == 1 {
+        return tek_dd(args)
+    }
+    if name.eq("clear") == 1 {
+        return tek_clear(args)
+    }
+    if name.eq("tty") == 1 {
+        return tek_tty(args)
+    }
+    if name.eq("rmdir") == 1 {
+        return tek_rmdir(args)
+    }
+    if name.eq("readlink") == 1 {
+        return tek_readlink(args)
+    }
+    if name.eq("realpath") == 1 {
+        return tek_realpath(args)
+    }
+    if name.eq("ln") == 1 {
+        return tek_ln(args)
+    }
+    if name.eq("touch") == 1 {
+        return tek_touch(args)
+    }
+    if name.eq("whoami") == 1 {
+        return tek_whoami()
+    }
+    if name.eq("hostname") == 1 {
+        return tek_hostname(args)
+    }
+    if name.eq("nproc") == 1 {
+        return tek_nproc()
+    }
+    if name.eq("uptime") == 1 {
+        return tek_uptime(args)
+    }
+    if name.eq("free") == 1 {
+        return tek_free(args)
+    }
+    if name.eq("sysctl") == 1 {
+        return tek_sysctl(args)
+    }
+    if name.eq("arp") == 1 {
+        return tek_arp(args)
+    }
+    if name.eq("mount") == 1 {
+        var want_type = ""
+        var pos_count = 0
+        var mi = 0
+        while mi < args.len() {
+            let ma = args.get(mi)
+            if ma.eq("-t") == 1 && mi + 1 < args.len() {
+                mi = mi + 1
+                want_type = args.get(mi)
+            } else if ma.starts_with("-") == 0 {
+                pos_count = pos_count + 1
+            } else {
+                pos_count = pos_count + 1
+            }
+            mi = mi + 1
+        }
+        if pos_count == 0 {
+            return tek_mount_list(want_type)
+        }
+        return sys_applet("mount", args)
+    }
+    if name.eq("route") == 1 {
+        var numeric = 0
+        var fallback = 0
+        for ra in args {
+            if ra.eq("-n") == 1 {
+                numeric = 1
+            } else {
+                fallback = 1
+            }
+        }
+        if fallback == 0 {
+            return tek_route_list(numeric)
+        }
+        return sys_applet("route", args)
+    }
+    if name.eq("uuid") == 1 {
+        return tek_uuid(args)
+    }
+    if name.eq("combine") == 1 {
+        return tek_combine(args)
+    }
+    if name.eq("tree") == 1 {
+        return tek_tree(args)
+    }
+    if name.eq("sleep") == 1 {
+        return tek_sleep(args)
+    }
+    if name.eq("which") == 1 {
+        return tek_which(args)
+    }
+    if name.eq("du") == 1 {
+        return tek_du(args)
+    }
+    if name.eq("fd") == 1 {
+        return tek_fd(args)
+    }
+    if name.eq("ncdu") == 1 {
+        return tek_ncdu(args)
+    }
+    if name.eq("cp") == 1 {
+        return tek_cp(args)
+    }
+    if name.eq("sha256sum") == 1 {
+        return tek_sha256sum(args)
+    }
+    if name.eq("sha512sum") == 1 {
+        return tek_sha512sum(args)
+    }
+    if name.eq("test") == 1 {
+        return tek_test(0, args)
+    }
+    if name.eq("[") == 1 {
+        return tek_test(1, args)
+    }
+    if name.eq("expr") == 1 {
+        return tek_expr(args)
+    }
+    if name.eq("date") == 1 {
+        return tek_date(args)
+    }
+    if name.eq("uname") == 1 {
+        return tek_uname(args)
+    }
+    if name.eq("id") == 1 {
+        return tek_id(args)
+    }
+    if name.eq("jwt") == 1 {
+        return tek_jwt(args)
+    }
+    if name.eq("errno") == 1 {
+        return tek_errno(args)
+    }
+    if name.eq("sponge") == 1 {
+        return tek_sponge(args)
+    }
+    if name.eq("diff") == 1 {
+        return tek_diff(args)
+    }
+    if name.eq("printf") == 1 {
+        return tek_printf(args)
+    }
+    if name.eq("grep") == 1 {
+        var use_regex = 0
+        var fixed = 0
+        for ga in args {
+            if ga.eq("-F") == 1 {
+                fixed = 1
+            } else if ga.eq("-E") == 1 || ga.eq("-P") == 1 || ga.starts_with("--color") == 1 {
+                use_regex = 1
+            }
+        }
+        if use_regex == 1 && fixed == 0 {
+            return sys_applet("grep_ext", args)
+        }
+        return tek_grep(args)
+    }
+    if name.eq("file") == 1 {
+        return tek_file(args)
+    }
+    if name.eq("ts") == 1 {
+        return tek_ts(args)
+    }
+    if name.eq("kill") == 1 {
+        return tek_kill(args)
+    }
+    if name.eq("ps") == 1 {
+        return tek_ps(args)
+    }
+    if name.eq("pgrep") == 1 {
+        return tek_pgrep(args)
+    }
+    if name.eq("pkill") == 1 {
+        return tek_pkill(args)
+    }
+    if name.eq("ss") == 1 {
+        return tek_ss(args)
+    }
+    if name.eq("netstat") == 1 {
+        return tek_netstat(args)
+    }
+    if name.eq("lsof") == 1 {
+        return tek_lsof(args)
+    }
+    if name.eq("top") == 1 {
+        var batch = 0
+        for ta in args {
+            if ta.eq("-b") == 1 {
+                batch = 1
+            }
+        }
+        if batch == 1 || fs_is_tty_fd(0) == 0 {
+            return tek_top_batch(args)
+        }
+        return sys_applet("top", args)
+    }
+    if name.eq("mktemp") == 1 {
+        return tek_mktemp(args)
+    }
+    if name.eq("gzip") == 1 {
+        return tek_gzip(0, args)
+    }
+    if name.eq("gunzip") == 1 {
+        return tek_gzip(1, args)
+    }
+    if name.eq("zcat") == 1 {
+        return tek_gzip(2, args)
+    }
+    if name.eq("zstd") == 1 {
+        return tek_zstd(0, args)
+    }
+    if name.eq("unzstd") == 1 {
+        return tek_zstd(1, args)
+    }
+    if name.eq("zstdcat") == 1 {
+        return tek_zstd(2, args)
+    }
+    if name.eq("tar") == 1 {
+        return tek_tar(args)
+    }
+    if name.eq("sed") == 1 {
+        return tek_sed(args)
+    }
+    if name.eq("awk") == 1 {
+        return tek_awk(args)
+    }
+    if name.eq("jq") == 1 {
+        return tek_jq(args)
+    }
+    if name.eq("dig") == 1 {
+        return tek_dig(args)
+    }
+    if name.eq("serve") == 1 {
+        return tek_serve(args)
+    }
+    if name.eq("nc") == 1 {
+        return tek_nc(args)
+    }
+    if is_extended_applet(name) == 1 {
+        return sys_applet(name, args)
+    }
+    if name.eq("cat") == 1 {
+        return app_cat(args)
+    }
+    if name.eq("wc") == 1 {
+        return app_wc(args)
+    }
+    if name.eq("head") == 1 {
+        return app_head(args)
+    }
+    if name.eq("tail") == 1 {
+        return app_tail(args)
+    }
+    if name.eq("sort") == 1 {
+        return app_sort(args)
+    }
+    if name.eq("uniq") == 1 {
+        return app_uniq(args)
+    }
+    if name.eq("cut") == 1 {
+        return app_cut(args)
+    }
+    if name.eq("grep") == 1 {
+        return app_grep(args)
+    }
+    if name.eq("tee") == 1 {
+        return app_tee(args)
+    }
+    if name.eq("seq") == 1 {
+        return app_seq(args)
+    }
+    if name.eq("echo") == 1 {
+        return app_echo(args)
+    }
+    if name.eq("yes") == 1 {
+        return app_yes(args)
+    }
+    if name.eq("ls") == 1 {
+        return app_ls(args)
+    }
+    if name.eq("stat") == 1 {
+        return app_stat(args)
+    }
+    if name.eq("find") == 1 {
+        return app_find(args)
+    }
+    if name.eq("cp") == 1 {
+        return app_cp(args)
+    }
+    if name.eq("mv") == 1 {
+        return app_mv(args)
+    }
+    if name.eq("rm") == 1 {
+        return app_rm(args)
+    }
+    if name.eq("mkdir") == 1 {
+        return app_mkdir(args)
+    }
+    if name.eq("chmod") == 1 {
+        return app_chmod(args)
+    }
+    if name.eq("sha256sum") == 1 {
+        return app_sha256sum(args)
+    }
+    if name.eq("basename") == 1 {
+        return app_basename(args)
+    }
+    if name.eq("dirname") == 1 {
+        return app_dirname(args)
+    }
+    if name.eq("pwd") == 1 {
+        return app_pwd()
+    }
+    if name.eq("env") == 1 {
+        return app_env()
+    }
+    if name.eq("true") == 1 {
+        return 0
+    }
+    if name.eq("false") == 1 {
+        return 1
+    }
+    if name.eq("sponge") == 1 {
+        return app_sponge(args)
+    }
+    if name.eq("ts") == 1 {
+        return app_ts(args)
+    }
+    if name.eq("combine") == 1 {
+        return app_combine(args)
+    }
+    if name.eq("isutf8") == 1 {
+        return app_isutf8(args)
+    }
+    if name.eq("chronic") == 1 {
+        return app_chronic(args)
+    }
+    if name.eq("ifne") == 1 {
+        return app_ifne(args)
+    }
+    if name.eq("pee") == 1 {
+        return app_pee(args)
+    }
+    if name.eq("mispipe") == 1 {
+        return app_mispipe(args)
+    }
+    if name.eq("errno") == 1 {
+        return app_errno(args)
+    }
+    if name.eq("parallel") == 1 {
+        return app_parallel(args)
+    }
+    if name.eq("which") == 1 {
+        return app_which(args)
+    }
+    if name.eq("kill") == 1 {
+        return app_kill(args)
+    }
+    if name.eq("hex") == 1 || name.eq("xxd") == 1 {
+        return app_xxd(args)
+    }
+    if name.eq("file") == 1 {
+        return app_file(args)
+    }
+    if name.eq("ps") == 1 {
+        return app_ps(args)
+    }
+    if name.eq("base64") == 1 {
+        return app_base64(args)
+    }
+    if name.eq("base32") == 1 {
+        return app_base32(args)
+    }
+    if name.eq("base58") == 1 {
+        return app_base58(args)
+    }
+    if name.eq("dig") == 1 {
+        return app_dig(args)
+    }
+    if name.eq("tr") == 1 {
+        return app_tr(args)
+    }
+    if name.eq("tac") == 1 {
+        return app_tac(args)
+    }
+    if name.eq("xargs") == 1 {
+        return app_xargs(args)
+    }
+    if name.eq("du") == 1 {
+        return app_du(args)
+    }
+    if name.eq("sleep") == 1 {
+        return app_sleep(args)
+    }
+    if name.eq("touch") == 1 {
+        return app_touch(args)
+    }
+    if name.eq("ln") == 1 {
+        return app_ln(args)
+    }
+    if name.eq("realpath") == 1 {
+        return app_realpath(args)
+    }
+    let _ = eprint_str(f"tekbox: unknown applet `{name}` (try `tekbox --list`)")
+    return 127
+}
+
+pub fn build_tekbox_cli() -> i64 {
+    let app = cli_new("tekbox", tekbox_version(), "Native Tektite multi-call static Swiss Army knife (130 Unix + POSIX sh + moreutils + net + jq + archive + rescue applets)")
+    let _ = cli_flag(app, "list", "l", "List all 130 available applets")
+    let _ = cli_opt(app, "install", "", "Install BusyBox-style symlinks for all 130 applets into DIR", "")
+    let _ = cli_subcmd(app, "help", "Display detailed usage & flags for any applet (`tekbox help <applet>`)")
+    let _ = cli_subcmd(app, "cat", "Concatenate and print files")
+    let _ = cli_subcmd(app, "wc", "Count lines, words, bytes, and max line length (AVX2)")
+    let _ = cli_subcmd(app, "head", "Output the first lines or bytes of files")
+    let _ = cli_subcmd(app, "tail", "Output the last lines or bytes of files (supports -f)")
+    let _ = cli_subcmd(app, "sort", "Sort lines of text files (-k, -t, -n, -r, -u, -f, -c, -o)")
+    let _ = cli_subcmd(app, "uniq", "Filter adjacent matching lines (-c, -d, -u, -i)")
+    let _ = cli_subcmd(app, "cut", "Extract delimited fields or character ranges (-f, -c, -d, -s)")
+    let _ = cli_subcmd(app, "grep", "Search files for matching lines (-i, -v, -n, -c, -l, -L, -q, -w, -r, --color)")
+    let _ = cli_subcmd(app, "tee", "Copy stdin to stdout and files")
+    let _ = cli_subcmd(app, "seq", "Print a sequence of numbers")
+    let _ = cli_subcmd(app, "echo", "Print arguments to stdout")
+    let _ = cli_subcmd(app, "yes", "Repeatedly output a line")
+    let _ = cli_subcmd(app, "ls", "List directory contents (-l, -a, -h, -1, -S, -t, -r, -R, --color)")
+    let _ = cli_subcmd(app, "stat", "Display file status metadata")
+    let _ = cli_subcmd(app, "find", "Search directory hierarchy (-name, -iname, -type, -maxdepth, -mindepth, -size)")
+    let _ = cli_subcmd(app, "fd", "Fast pruned file finder (smart-case, -e, -t, -d, -E, -H, -I, -g, -S, -0)")
+    let _ = cli_subcmd(app, "cp", "Copy files and directories (-r, -R, -a)")
+    let _ = cli_subcmd(app, "mv", "Move or rename files")
+    let _ = cli_subcmd(app, "rm", "Remove files or directories (-r, -f)")
+    let _ = cli_subcmd(app, "mkdir", "Create directories (-p)")
+    let _ = cli_subcmd(app, "chmod", "Change file permissions (octal)")
+    let _ = cli_subcmd(app, "sha256sum", "Compute or check SHA-256 digests (SHA-NI + -c)")
+    let _ = cli_subcmd(app, "md5sum", "Compute or check MD5 digests (parallel + -c)")
+    let _ = cli_subcmd(app, "sha1sum", "Compute or check SHA-1 digests (parallel + -c)")
+    let _ = cli_subcmd(app, "sha512sum", "Compute or check SHA-512 digests (parallel + -c)")
+    let _ = cli_subcmd(app, "cksum", "Print POSIX CRC-32 checksum and byte count")
+    let _ = cli_subcmd(app, "basename", "Strip directory from path")
+    let _ = cli_subcmd(app, "dirname", "Strip last component from path")
+    let _ = cli_subcmd(app, "pwd", "Print working directory")
+    let _ = cli_subcmd(app, "env", "Print environment variables")
+    let _ = cli_subcmd(app, "true", "Exit with status 0")
+    let _ = cli_subcmd(app, "false", "Exit with status 1")
+    let _ = cli_subcmd(app, "sponge", "Soak up standard input and write to a file")
+    let _ = cli_subcmd(app, "ts", "Timestamp standard input lines")
+    let _ = cli_subcmd(app, "combine", "Combine sets of lines from two files (and/not/or/xor)")
+    let _ = cli_subcmd(app, "isutf8", "Check if files or stdin are valid UTF-8")
+    let _ = cli_subcmd(app, "chronic", "Run a command quietly unless it fails")
+    let _ = cli_subcmd(app, "ifne", "Run a command if standard input is not empty")
+    let _ = cli_subcmd(app, "pee", "Tee standard input to pipes")
+    let _ = cli_subcmd(app, "mispipe", "Pipe two commands, returning the exit status of the first")
+    let _ = cli_subcmd(app, "errno", "Look up POSIX errno names, numbers, and descriptions")
+    let _ = cli_subcmd(app, "parallel", "Run commands in parallel across CPU cores")
+    let _ = cli_subcmd(app, "which", "Locate executable commands on PATH")
+    let _ = cli_subcmd(app, "kill", "Send POSIX signals to processes")
+    let _ = cli_subcmd(app, "hex", "Hex dump or reverse hex to binary (alias: xxd)")
+    let _ = cli_subcmd(app, "xxd", "Hex dump or reverse hex to binary")
+    let _ = cli_subcmd(app, "file", "Determine file type via magic bytes & UTF-8 check")
+    let _ = cli_subcmd(app, "ps", "Report snapshot of running processes (-o, --sort)")
+    let _ = cli_subcmd(app, "base64", "Base64 encode or decode data (parallel mmap)")
+    let _ = cli_subcmd(app, "base32", "Base32 encode or decode data (parallel mmap)")
+    let _ = cli_subcmd(app, "base58", "Base58 encode or decode data (Bitcoin/Solana/IPFS)")
+    let _ = cli_subcmd(app, "dig", "Zero-dep RFC 1035 DNS lookup utility")
+    let _ = cli_subcmd(app, "tr", "Translate, squeeze, or delete characters")
+    let _ = cli_subcmd(app, "tac", "Concatenate and print files in reverse line order")
+    let _ = cli_subcmd(app, "xargs", "Build and execute command lines from stdin (-0, -n, -L, -P, -I, -a)")
+    let _ = cli_subcmd(app, "du", "Estimate file and directory space usage")
+    let _ = cli_subcmd(app, "ncdu", "Interactive TUI + batch/JSON disk usage analyzer (j/k, Enter, s/n/c, D, --batch, --json)")
+    let _ = cli_subcmd(app, "sleep", "Delay for a specified duration")
+    let _ = cli_subcmd(app, "touch", "Create files or update access/modification timestamps")
+    let _ = cli_subcmd(app, "ln", "Create hard or symbolic links")
+    let _ = cli_subcmd(app, "realpath", "Print resolved canonical file paths")
+    let _ = cli_subcmd(app, "date", "Display formatted UTC/epoch date and time")
+    let _ = cli_subcmd(app, "uname", "Print kernel and machine information")
+    let _ = cli_subcmd(app, "df", "Report filesystem disk space usage (-h, -T)")
+    let _ = cli_subcmd(app, "id", "Print user and group IDs and names")
+    let _ = cli_subcmd(app, "whoami", "Print effective username")
+    let _ = cli_subcmd(app, "hostname", "Print system hostname (-s)")
+    let _ = cli_subcmd(app, "nproc", "Print number of available processing units")
+    let _ = cli_subcmd(app, "uptime", "Print system uptime and load averages")
+    let _ = cli_subcmd(app, "readlink", "Print resolved symlink target or canonical path")
+    let _ = cli_subcmd(app, "mktemp", "Create temporary file or directory safely")
+    let _ = cli_subcmd(app, "timeout", "Run a command with a time limit (exit 124 on timeout)")
+    let _ = cli_subcmd(app, "watch", "Execute a command periodically")
+    let _ = cli_subcmd(app, "strings", "Extract printable strings from binary files")
+    let _ = cli_subcmd(app, "diff", "Compare two files line by line (unified diff)")
+    let _ = cli_subcmd(app, "tree", "List directory contents in a tree diagram")
+    let _ = cli_subcmd(app, "shuf", "Generate random permutations (Fisher-Yates)")
+    let _ = cli_subcmd(app, "rev", "Reverse lines characterwise")
+    let _ = cli_subcmd(app, "nl", "Number lines of files")
+    let _ = cli_subcmd(app, "paste", "Merge lines of files side by side")
+    let _ = cli_subcmd(app, "comm", "Compare two sorted files line by line")
+    let _ = cli_subcmd(app, "split", "Split a file into pieces by lines or bytes")
+    let _ = cli_subcmd(app, "nc", "Netcat TCP/UDP client, listener, and port probe")
+    let _ = cli_subcmd(app, "curl", "HTTP/HTTPS client with pure-Rust rustls TLS")
+    let _ = cli_subcmd(app, "jq", "Command-line JSON processor (-r, -c, -s, -n, -R, -e, -S, --arg)")
+    let _ = cli_subcmd(app, "gzip", "Compress or decompress .gz files (pure-Rust DEFLATE/gzip)")
+    let _ = cli_subcmd(app, "gunzip", "Decompress .gz files (equivalent to gzip -d)")
+    let _ = cli_subcmd(app, "zcat", "Decompress .gz files to stdout (equivalent to gzip -dc)")
+    let _ = cli_subcmd(app, "tar", "Create, list, or extract POSIX tar/tar.gz archives")
+    let _ = cli_subcmd(app, "ss", "Inspect listening & active TCP/UDP sockets (/proc/net)")
+    let _ = cli_subcmd(app, "free", "Display memory & swap usage (/proc/meminfo)")
+    let _ = cli_subcmd(app, "pgrep", "Look up processes by name or command line (/proc)")
+    let _ = cli_subcmd(app, "pkill", "Signal processes matching name or command line")
+    let _ = cli_subcmd(app, "column", "Columnate lists into aligned tables (-t, -s, -o)")
+    let _ = cli_subcmd(app, "envsubst", "Substitute environment variables ($VAR / ${VAR}) in stdin")
+    let _ = cli_subcmd(app, "printf", "Format and print data (POSIX format specifiers)")
+    let _ = cli_subcmd(app, "sed", "Stream editor (s///, /pat/d, /pat/p, N,Mp, y///, -n, -i)")
+    let _ = cli_subcmd(app, "awk", "Pattern scanning & text processing (-F, BEGIN/END, $1..$N, arrays)")
+    let _ = cli_subcmd(app, "uuid", "Generate RFC 9562 UUIDv4 or time-ordered UUIDv7 identifiers")
+    let _ = cli_subcmd(app, "jwt", "Decode JWT header/payload and inspect expiry status")
+    let _ = cli_subcmd(app, "serve", "Instant zero-dep static HTTP/1.1 file server")
+    let _ = cli_subcmd(app, "b3sum", "Compute or verify BLAKE3 hashes (parallel Merkle tree)")
+    let _ = cli_subcmd(app, "sh", "POSIX-compatible shell with readline editing, Ctrl-R history, Tab completion & standalone applets")
+    let _ = cli_subcmd(app, "test", "Evaluate POSIX conditional expressions (file/string/integer)")
+    let _ = cli_subcmd(app, "[", "Evaluate POSIX conditional expressions (bracket form)")
+    let _ = cli_subcmd(app, "expr", "Evaluate POSIX arithmetic, comparison, and regex expressions")
+    let _ = cli_subcmd(app, "clear", "Clear terminal screen and scrollback")
+    let _ = cli_subcmd(app, "tty", "Print filename of terminal connected to stdin")
+    let _ = cli_subcmd(app, "ping", "Send ICMP echo (DGRAM/raw) or TCP (-T) probes to a host")
+    let _ = cli_subcmd(app, "route", "Inspect or modify the kernel IPv4/IPv6 routing table")
+    let _ = cli_subcmd(app, "ip", "Inspect/configure network links, addresses, routes & neighbors (AF_NETLINK)")
+    let _ = cli_subcmd(app, "arp", "Display kernel ARP neighbor table (/proc/net/arp)")
+    let _ = cli_subcmd(app, "traceroute", "Trace IPv4 network hops (unprivileged UDP + IP_RECVERR)")
+    let _ = cli_subcmd(app, "netstat", "Display active TCP/UDP sockets or routing table (-tulpanr)")
+    let _ = cli_subcmd(app, "dd", "Copy and convert raw data blocks (if=, of=, bs=, count=, conv=)")
+    let _ = cli_subcmd(app, "mount", "List active mounts (/proc/mounts) or mount Linux filesystems")
+    let _ = cli_subcmd(app, "umount", "Unmount Linux filesystems (-f, -l)")
+    let _ = cli_subcmd(app, "lsof", "List open files, pipes, and TCP/UDP sockets across /proc")
+    let _ = cli_subcmd(app, "top", "Interactive or batch (-b) CPU, memory & process monitor")
+    let _ = cli_subcmd(app, "chown", "Change file owner and group (-R, -h)")
+    let _ = cli_subcmd(app, "rmdir", "Remove empty directories (-p)")
+    let _ = cli_subcmd(app, "cmp", "Compare two files byte by byte (-s, -l, -n)")
+    let _ = cli_subcmd(app, "sysctl", "Read or modify Linux kernel parameters (/proc/sys)")
+    let _ = cli_subcmd(app, "dmesg", "Read Linux kernel ring buffer")
+    let _ = cli_subcmd(app, "chroot", "Run command with a special root directory")
+    let _ = cli_subcmd(app, "nohup", "Run command immune to SIGHUP")
+    let _ = cli_subcmd(app, "od", "Dump files in octal, hex, decimal, or character format")
+    let _ = cli_subcmd(app, "zstd", "Compress or decompress RFC 8878 Zstandard files (-d, -c, -k, --rm)")
+    let _ = cli_subcmd(app, "unzstd", "Decompress RFC 8878 Zstandard (.zst) files")
+    let _ = cli_subcmd(app, "zstdcat", "Decompress Zstandard files to stdout")
+    return app
+}
+
+pub fn main() -> i64
+    needs { SysRaw }
+{
+    let _ = sys_ignore_signal("SIGPIPE")
+    let argv0 = cli_argv0()
+    let argc = cli_arg_count()
+    if is_applet(argv0) == 1 {
+        let a = svec_new()
+        var i = 0
+        while i < argc {
+            let _ = a.push(cli_arg(i))
+            i = i + 1
+        }
+        return dispatch_applet(argv0, a)
+    }
+    if argc >= 2 {
+        let first = cli_arg(0)
+        if first.eq("help") == 1 {
+            let target = cli_arg(1)
+            if is_applet(target) == 1 {
+                let _ = stdout_write(swiss_applet_help(target))
+                let _ = stdout_flush()
+                return 0
+            }
+            let _ = eprint_str(f"tekbox: unknown applet `{target}` (try `tekbox --list`)")
+            return 1
+        }
+        if first.eq("--install") == 1 {
+            trusted {
+                return swiss_install_symlinks(cli_arg(1), all_applets_csv())
+            }
+        }
+        if first.eq("--completions") == 1 {
+            let sh = cli_arg(1)
+            if sh.eq("bash") == 1 || sh.eq("zsh") == 1 || sh.eq("fish") == 1 {
+                let ca = svec_new()
+                let _ = ca.push(sh)
+                let _ = ca.push(all_applets_csv())
+                return sys_applet("completions", ca)
+            }
+        }
+    }
+    if argc >= 1 {
+        let first = cli_arg(0)
+        if is_applet(first) == 1 {
+            let a = svec_new()
+            var i = 1
+            while i < argc {
+                let _ = a.push(cli_arg(i))
+                i = i + 1
+            }
+            return dispatch_applet(first, a)
+        }
+    }
+    let app = build_tekbox_cli()
+    let m = cli_parse(app)
+    if cli_handled(m) != 0 {
+        return cli_exit_code(m)
+    }
+    if cli_has(m, "list") == 1 {
+        let csv = all_applets_csv()
+        let n = csv.split_count(",")
+        var i = 0
+        while i < n {
+            let name = csv.split_get(",", i)
+            let _ = stdout_write(f"{name}\n")
+            i = i + 1
+        }
+        let _ = stdout_flush()
+        return 0
+    }
+    let _ = str_print(f"tekbox {tekbox_version()} — 130 native Tektite POSIX sh + coreutils + moreutils + net + jq + archive + rescue applets (try `tekbox --help`, `tekbox --list`, or `tekbox help <applet>`)")
+    return 0
+}
+
+test "applet_registry_has_130_unique_entries" {
+    let csv = all_applets_csv()
+    let n = csv.split_count(",")
+    assert_eq(n, 130)
+    let seen = smap_new()
+    var i = 0
+    while i < n {
+        let name = csv.split_get(",", i)
+        assert(name.len() > 0)
+        assert_eq(seen.get_i64(name), 0)
+        let _ = seen.set_i64(name, 1)
+        assert_eq(is_applet(name), 1)
+        i = i + 1
+    }
+}
+
+test "is_applet_and_sysraw_boundary" {
+    assert_eq(is_applet(""), 0)
+    assert_eq(is_applet("ls,wc"), 0)
+    assert_eq(is_applet(","), 0)
+    assert_eq(is_applet("not_a_real_applet"), 0)
+    assert_eq(is_applet("["), 1)
+    assert_eq(is_applet("sh"), 1)
+    assert_eq(is_applet("zstd"), 1)
+    assert_eq(is_applet("ncdu"), 1)
+    assert_eq(is_applet("serve"), 1)
+    assert_eq(is_extended_applet("tar"), 0)
+    assert_eq(is_extended_applet("gzip"), 0)
+    assert_eq(is_extended_applet("zstd"), 0)
+    assert_eq(is_extended_applet("jq"), 0)
+    assert_eq(is_extended_applet("serve"), 0)
+    assert_eq(is_extended_applet("sha256sum"), 0)
+    assert_eq(is_extended_applet(""), 0)
+    assert_eq(is_extended_applet("sh,ip"), 0)
+    assert_eq(is_extended_applet("sh"), 1)
+    assert_eq(is_extended_applet("ip"), 1)
+    assert_eq(is_extended_applet("ping"), 1)
+    assert_eq(is_extended_applet("curl"), 1)
+    assert_eq(is_extended_applet("timeout"), 1)
+}
+
+test "help_flag_routing_and_wrapper_non_hijacking" {
+    assert_eq(supports_short_h_help("ls"), 0)
+    assert_eq(supports_short_h_help("du"), 0)
+    assert_eq(supports_short_h_help("grep"), 0)
+    assert_eq(supports_short_h_help("echo"), 0)
+    assert_eq(supports_short_h_help("["), 0)
+    assert_eq(supports_short_h_help("wc"), 1)
+    assert_eq(supports_short_h_help("tar"), 1)
+    assert_eq(supports_short_h_help("jq"), 1)
+    let ls_h = svec_new()
+    let _ = ls_h.push("-h")
+    assert_eq(wants_applet_help("ls", ls_h), 0)
+    let ls_help = svec_new()
+    let _ = ls_help.push("--help")
+    assert_eq(wants_applet_help("ls", ls_help), 1)
+    let after_dd = svec_new()
+    let _ = after_dd.push("--")
+    let _ = after_dd.push("--help")
+    assert_eq(wants_applet_help("wc", after_dd), 0)
+    let wrap_child = svec_new()
+    let _ = wrap_child.push("5")
+    let _ = wrap_child.push("ls")
+    let _ = wrap_child.push("--help")
+    assert_eq(wants_applet_help("timeout", wrap_child), 0)
+    let wrap_self = svec_new()
+    let _ = wrap_self.push("--help")
+    assert_eq(wants_applet_help("timeout", wrap_self), 1)
+    let echo_help = svec_new()
+    let _ = echo_help.push("--help")
+    assert_eq(wants_applet_help("echo", echo_help), 0)
+}
+
+test "version_flag_routing_and_non_hijacking" {
+    assert_str_eq(tekbox_version(), "0.1.0")
+    let ver = svec_new()
+    let _ = ver.push("--version")
+    assert_eq(wants_applet_version("ls", ver), 1)
+    assert_eq(wants_applet_version("tar", ver), 1)
+    assert_eq(wants_applet_version("wc", ver), 1)
+    assert_eq(wants_applet_version("timeout", ver), 1)
+    assert_eq(wants_applet_version("echo", ver), 0)
+    assert_eq(wants_applet_version("yes", ver), 0)
+    assert_eq(wants_applet_version("printf", ver), 0)
+    assert_eq(wants_applet_version("sh", ver), 0)
+    assert_eq(wants_applet_version("test", ver), 0)
+    assert_eq(wants_applet_version("[", ver), 0)
+    assert_eq(wants_applet_version("expr", ver), 0)
+    let short_v = svec_new()
+    let _ = short_v.push("-v")
+    assert_eq(wants_applet_version("ls", short_v), 0)
+    let after_dd = svec_new()
+    let _ = after_dd.push("--")
+    let _ = after_dd.push("--version")
+    assert_eq(wants_applet_version("wc", after_dd), 0)
+    let grep_pat = svec_new()
+    let _ = grep_pat.push("foo")
+    let _ = grep_pat.push("--version")
+    assert_eq(wants_applet_version("grep", grep_pat), 0)
+    let wrap_child = svec_new()
+    let _ = wrap_child.push("5")
+    let _ = wrap_child.push("ls")
+    let _ = wrap_child.push("--version")
+    assert_eq(wants_applet_version("timeout", wrap_child), 0)
+}

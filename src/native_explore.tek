@@ -1,0 +1,1567 @@
+//! Pure native Tektite file-exploration & disk-usage applets:
+//! `fd` (fast pruned file finder with smart-case, ignore rules, extensions, types, size filters)
+//! and `ncdu` (interactive TUI + batch + JSON disk-usage analyzer).
+fn explore_has_upper(s: Str) -> i64 {
+    let b = buf_from_str(s)
+    let n = buf_len(b)
+    var i = 0
+    while i < n {
+        let c = buf_get(b, i)
+        if c >= 65 && c <= 90 {
+            let _ = buf_free(b)
+            return 1
+        }
+        i = i + 1
+    }
+    let _ = buf_free(b)
+    return 0
+}
+
+fn explore_parse_size_spec(spec: Str) -> i64 {
+    var s = spec.trim()
+    if s.starts_with("+") == 1 || s.starts_with("-") == 1 {
+        s = s.slice(1, s.len())
+    }
+    if s.len() == 0 {
+        return 0
+    }
+    var mult = 1
+    let low = s.to_lower()
+    var num_s = s
+    if low.ends_with("gib") == 1 {
+        mult = 1073741824
+        num_s = s.slice(0, s.len() - 3)
+    } else if low.ends_with("mib") == 1 {
+        mult = 1048576
+        num_s = s.slice(0, s.len() - 3)
+    } else if low.ends_with("kib") == 1 {
+        mult = 1024
+        num_s = s.slice(0, s.len() - 3)
+    } else if low.ends_with("gb") == 1 {
+        mult = 1000000000
+        num_s = s.slice(0, s.len() - 2)
+    } else if low.ends_with("mb") == 1 {
+        mult = 1000000
+        num_s = s.slice(0, s.len() - 2)
+    } else if low.ends_with("kb") == 1 {
+        mult = 1000
+        num_s = s.slice(0, s.len() - 2)
+    } else if low.ends_with("g") == 1 {
+        mult = 1073741824
+        num_s = s.slice(0, s.len() - 1)
+    } else if low.ends_with("m") == 1 {
+        mult = 1048576
+        num_s = s.slice(0, s.len() - 1)
+    } else if low.ends_with("k") == 1 {
+        mult = 1024
+        num_s = s.slice(0, s.len() - 1)
+    } else if low.ends_with("b") == 1 || low.ends_with("c") == 1 {
+        mult = 1
+        num_s = s.slice(0, s.len() - 1)
+    }
+    let n = num_s.to_i64(0)
+    if n < 0 {
+        return 0
+    }
+    return n * mult
+}
+
+fn explore_fmt_size(bytes: i64, apparent_bytes: i64) -> Str {
+    if apparent_bytes == 1 {
+        return f"{bytes} B"
+    }
+    if bytes < 1024 {
+        return f"{bytes} B"
+    }
+    if bytes < 1048576 {
+        let t = bytes * 10 / 1024
+        return f"{t / 10}.{t % 10} KiB"
+    }
+    if bytes < 1073741824 {
+        let t = bytes * 10 / 1048576
+        return f"{t / 10}.{t % 10} MiB"
+    }
+    if bytes < 1099511627776 {
+        let t = bytes * 10 / 1073741824
+        return f"{t / 10}.{t % 10} GiB"
+    }
+    let t = bytes * 10 / 1099511627776
+    return f"{t / 10}.{t % 10} TiB"
+}
+
+fn explore_is_default_ignored(name: Str) -> i64 {
+    if name.eq(".git") == 1 || name.eq("target") == 1 || name.eq("node_modules") == 1 || name.eq(".direnv") == 1 || name.eq("__pycache__") == 1 || name.eq(".tektite-cache") == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn explore_matches_any_glob(patterns: StrVec, name: Str, rel: Str) -> i64 {
+    var i = 0
+    let n = patterns.len()
+    while i < n {
+        let pat = patterns.get(i)
+        if glob_match(pat, name) == 1 || glob_match(pat, rel) == 1 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn explore_has_extension(name: Str, exts: StrVec) -> i64 {
+    if exts.len() == 0 {
+        return 1
+    }
+    let low = name.to_lower()
+    var i = 0
+    while i < exts.len() {
+        var e = exts.get(i).to_lower()
+        if e.starts_with(".") == 0 {
+            e = f".{e}"
+        }
+        if low.ends_with(e) == 1 && low.len() > e.len() {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn explore_matches_type(full: Str, want_types: StrVec) -> i64 {
+    if want_types.len() == 0 {
+        return 1
+    }
+    let is_sym = fs_stat_is_symlink(full)
+    let is_dir = if is_sym == 1 {
+        0
+    } else {
+        fs_stat_is_dir(full)
+    }
+    let is_file = if is_sym == 1 {
+        0
+    } else {
+        fs_stat_is_file(full)
+    }
+    var i = 0
+    while i < want_types.len() {
+        let t = want_types.get(i)
+        if (t.eq("f") == 1 || t.eq("file") == 1) && is_file == 1 {
+            return 1
+        }
+        if (t.eq("d") == 1 || t.eq("directory") == 1) && is_dir == 1 {
+            return 1
+        }
+        if (t.eq("l") == 1 || t.eq("symlink") == 1) && is_sym == 1 {
+            return 1
+        }
+        if (t.eq("x") == 1 || t.eq("executable") == 1) && is_file == 1 && fs_stat_mode(full) & 73 != 0 {
+            return 1
+        }
+        if t.eq("e") == 1 || t.eq("empty") == 1 {
+            if is_file == 1 && fs_stat_size(full) == 0 {
+                return 1
+            }
+            if is_dir == 1 && fs_readdir(full).len() == 0 {
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn explore_matches_pattern(hay: Str, pat: Str, is_glob: i64, ignore_case: i64) -> i64 {
+    if pat.len() == 0 {
+        return 1
+    }
+    if ignore_case == 1 {
+        let lh = hay.to_lower()
+        let lp = pat.to_lower()
+        if is_glob == 1 {
+            return glob_match(lp, lh)
+        }
+        return lh.contains(lp)
+    }
+    if is_glob == 1 {
+        return glob_match(pat, hay)
+    }
+    return hay.contains(pat)
+}
+
+fn fd_buf_eq_lit(b: i64, off: i64, nlen: i64, lit: i64) -> i64 {
+    let ll = buf_len(lit)
+    if nlen != ll {
+        return 0
+    }
+    return if buf_cmp(b, off, lit, 0, ll) == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn fd_buf_ends_with_ci(b: i64, off: i64, nlen: i64, ext_low: i64) -> i64 {
+    let el = buf_len(ext_low)
+    if nlen <= el {
+        return 0
+    }
+    let start = off + nlen - el
+    var i = 0
+    while i < el {
+        var c = buf_get(b, start + i)
+        if c >= 65 && c <= 90 {
+            c = c + 32
+        }
+        if c != buf_get(ext_low, i) {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn fd_buf_contains_ci(b: i64, off: i64, nlen: i64, pat_low: i64) -> i64 {
+    let pl = buf_len(pat_low)
+    if pl == 0 {
+        return 1
+    }
+    if nlen < pl {
+        return 0
+    }
+    let first = buf_get(pat_low, 0)
+    let limit = off + nlen - pl
+    var p = off
+    while p <= limit {
+        var c0 = buf_get(b, p)
+        if c0 >= 65 && c0 <= 90 {
+            c0 = c0 + 32
+        }
+        if c0 == first {
+            var j = 1
+            var ok = 1
+            while j < pl {
+                var cj = buf_get(b, p + j)
+                if cj >= 65 && cj <= 90 {
+                    cj = cj + 32
+                }
+                if cj != buf_get(pat_low, j) {
+                    ok = 0
+                    break
+                }
+                j = j + 1
+            }
+            if ok == 1 {
+                return 1
+            }
+        }
+        p = p + 1
+    }
+    return 0
+}
+
+fn explore_clean_display_path(root: Str, full: Str, abs_mode: i64) -> Str {
+    if abs_mode == 1 {
+        let rp = fs_realpath(full)
+        if rp.len() > 0 {
+            return rp
+        }
+        return full
+    }
+    if root.eq(".") == 1 && full.starts_with("./") == 1 {
+        return full.slice(2, full.len())
+    }
+    return full
+}
+
+pub fn tek_fd(args: StrVec) -> i64 {
+    var hidden = 0
+    var no_ignore = 0
+    var ignore_case = -1
+    var use_glob = 0
+    var full_path = 0
+    var abs_path = 0
+    var print0 = 0
+    var max_depth = -1
+    var min_depth = 1
+    var max_results = -1
+    var color_mode = 0
+    var size_mode = 0
+    var size_bytes = 0
+    let exts = svec_new()
+    let want_types = svec_new()
+    let excludes = svec_new()
+    let pos = svec_new()
+    var stop_flags = 0
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if stop_flags == 0 && a.eq("--") == 1 {
+            stop_flags = 1
+        } else if stop_flags == 0 && (a.eq("-H") == 1 || a.eq("--hidden") == 1) {
+            hidden = 1
+        } else if stop_flags == 0 && (a.eq("-I") == 1 || a.eq("--no-ignore") == 1) {
+            no_ignore = 1
+        } else if stop_flags == 0 && (a.eq("-u") == 1 || a.eq("--unrestricted") == 1) {
+            hidden = 1
+            no_ignore = 1
+        } else if stop_flags == 0 && (a.eq("-i") == 1 || a.eq("--ignore-case") == 1) {
+            ignore_case = 1
+        } else if stop_flags == 0 && (a.eq("-s") == 1 || a.eq("--case-sensitive") == 1) {
+            ignore_case = 0
+        } else if stop_flags == 0 && (a.eq("-g") == 1 || a.eq("--glob") == 1) {
+            use_glob = 1
+        } else if stop_flags == 0 && (a.eq("-p") == 1 || a.eq("--full-path") == 1) {
+            full_path = 1
+        } else if stop_flags == 0 && (a.eq("-a") == 1 || a.eq("--absolute-path") == 1) {
+            abs_path = 1
+        } else if stop_flags == 0 && (a.eq("-0") == 1 || a.eq("--print0") == 1) {
+            print0 = 1
+        } else if stop_flags == 0 && (a.eq("-e") == 1 || a.eq("--extension") == 1) && i + 1 < args.len() {
+            i = i + 1
+            let _ = exts.push(args.get(i))
+        } else if stop_flags == 0 && a.starts_with("--extension=") == 1 {
+            let _ = exts.push(a.slice(12, a.len()))
+        } else if stop_flags == 0 && (a.eq("-t") == 1 || a.eq("--type") == 1) && i + 1 < args.len() {
+            i = i + 1
+            let _ = want_types.push(args.get(i))
+        } else if stop_flags == 0 && a.starts_with("--type=") == 1 {
+            let _ = want_types.push(a.slice(7, a.len()))
+        } else if stop_flags == 0 && (a.eq("-d") == 1 || a.eq("--max-depth") == 1) && i + 1 < args.len() {
+            i = i + 1
+            max_depth = args.get(i).to_i64(-1)
+        } else if stop_flags == 0 && a.starts_with("--max-depth=") == 1 {
+            max_depth = a.slice(12, a.len()).to_i64(-1)
+        } else if stop_flags == 0 && a.eq("--min-depth") == 1 && i + 1 < args.len() {
+            i = i + 1
+            min_depth = args.get(i).to_i64(1)
+        } else if stop_flags == 0 && a.starts_with("--min-depth=") == 1 {
+            min_depth = a.slice(12, a.len()).to_i64(1)
+        } else if stop_flags == 0 && (a.eq("-E") == 1 || a.eq("--exclude") == 1) && i + 1 < args.len() {
+            i = i + 1
+            let _ = excludes.push(args.get(i))
+        } else if stop_flags == 0 && a.starts_with("--exclude=") == 1 {
+            let _ = excludes.push(a.slice(10, a.len()))
+        } else if stop_flags == 0 && (a.eq("-S") == 1 || a.eq("--size") == 1) && i + 1 < args.len() {
+            i = i + 1
+            let sp = args.get(i)
+            if sp.starts_with("+") == 1 {
+                size_mode = 1
+            } else if sp.starts_with("-") == 1 {
+                size_mode = 2
+            } else {
+                size_mode = 3
+            }
+            size_bytes = explore_parse_size_spec(sp)
+        } else if stop_flags == 0 && (a.eq("-c") == 1 || a.eq("--color") == 1) && i + 1 < args.len() {
+            i = i + 1
+            let cv = args.get(i)
+            if cv.eq("always") == 1 {
+                color_mode = 1
+            } else if cv.eq("never") == 1 {
+                color_mode = 2
+            } else {
+                color_mode = 0
+            }
+        } else if stop_flags == 0 && a.starts_with("--color=") == 1 {
+            let cv = a.slice(8, a.len())
+            if cv.eq("always") == 1 {
+                color_mode = 1
+            } else if cv.eq("never") == 1 {
+                color_mode = 2
+            } else {
+                color_mode = 0
+            }
+        } else if stop_flags == 0 && (a.eq("--max-results") == 1 || a.eq("-1") == 1) {
+            if a.eq("-1") == 1 {
+                max_results = 1
+            } else if i + 1 < args.len() {
+                i = i + 1
+                max_results = args.get(i).to_i64(-1)
+            }
+        } else if stop_flags == 0 && a.starts_with("--max-results=") == 1 {
+            max_results = a.slice(14, a.len()).to_i64(-1)
+        } else {
+            let _ = pos.push(a)
+        }
+        i = i + 1
+    }
+    var pattern = ""
+    let roots = svec_new()
+    if pos.len() >= 1 {
+        pattern = pos.get(0)
+        if pos.len() == 1 {
+            let _ = roots.push(".")
+        } else {
+            var ri = 1
+            while ri < pos.len() {
+                let _ = roots.push(pos.get(ri))
+                ri = ri + 1
+            }
+        }
+    } else {
+        let _ = roots.push(".")
+    }
+    if ignore_case < 0 {
+        if explore_has_upper(pattern) == 1 {
+            ignore_case = 0
+        } else {
+            ignore_case = 1
+        }
+    }
+    var use_color = 0
+    if color_mode == 1 {
+        use_color = 1
+    } else if color_mode == 0 && print0 == 0 && io_isatty(1) == 1 && env_has("NO_COLOR") == 0 {
+        use_color = 1
+    }
+    let ign_git = buf_from_str(".git")
+    let ign_target = buf_from_str("target")
+    let ign_nm = buf_from_str("node_modules")
+    let ign_direnv = buf_from_str(".direnv")
+    let ign_pyc = buf_from_str("__pycache__")
+    let ign_tkc = buf_from_str(".tektite-cache")
+    let ext_bufs = arr_new(8)
+    var ex_i = 0
+    while ex_i < exts.len() {
+        var es = exts.get(ex_i).to_lower()
+        if es.starts_with(".") == 0 {
+            es = f".{es}"
+        }
+        let _ = arr_push(ext_bufs, buf_from_str(es))
+        ex_i = ex_i + 1
+    }
+    let n_exts = arr_len(ext_bufs)
+    var type_mask = 0
+    var ti = 0
+    while ti < want_types.len() {
+        let ts = want_types.get(ti)
+        if ts.eq("f") == 1 || ts.eq("file") == 1 {
+            type_mask = type_mask | 1
+        } else if ts.eq("d") == 1 || ts.eq("directory") == 1 {
+            type_mask = type_mask | 2
+        } else if ts.eq("l") == 1 || ts.eq("symlink") == 1 {
+            type_mask = type_mask | 4
+        } else if ts.eq("x") == 1 || ts.eq("executable") == 1 {
+            type_mask = type_mask | 8
+        } else if ts.eq("e") == 1 || ts.eq("empty") == 1 {
+            type_mask = type_mask | 16
+        }
+        ti = ti + 1
+    }
+    let pat_buf = if ignore_case == 1 {
+        buf_from_str(pattern.to_lower())
+    } else {
+        buf_from_str(pattern)
+    }
+    let pat_len = buf_len(pat_buf)
+    let n_excludes = excludes.len()
+    let out_buf = buf_new(131072)
+    let ent_buf = buf_new(32768)
+    let cur_dir_buf = buf_new(4096)
+    let stack_buf = buf_new(65536)
+    let stack_offs = arr_new(256)
+    let stack_lens = arr_new(256)
+    let stack_depths = arr_new(256)
+    var total_hits = 0
+    var r_idx = 0
+    while r_idx < roots.len() {
+        let root = roots.get(r_idx)
+        let root_is_dot = if root.eq(".") == 1 {
+            1
+        } else {
+            0
+        }
+        let _ = buf_clear(stack_buf)
+        let _ = arr_clear(stack_offs)
+        let _ = arr_clear(stack_lens)
+        let _ = arr_clear(stack_depths)
+        let root_b = buf_from_str(root)
+        let rbl = buf_len(root_b)
+        let _ = buf_push_buf(stack_buf, root_b, 0, rbl)
+        let _ = buf_free(root_b)
+        let _ = arr_push(stack_offs, 0)
+        let _ = arr_push(stack_lens, rbl)
+        let _ = arr_push(stack_depths, 0)
+        var sp_top = 0
+        while sp_top >= 0 {
+            if max_results >= 0 && total_hits >= max_results {
+                break
+            }
+            let d_off = arr_get(stack_offs, sp_top)
+            let d_len = arr_get(stack_lens, sp_top)
+            let cur_depth = arr_get(stack_depths, sp_top)
+            sp_top = sp_top - 1
+            let _ = buf_clear(cur_dir_buf)
+            let _ = buf_push_buf(cur_dir_buf, stack_buf, d_off, d_len)
+            let _ = buf_resize(stack_buf, d_off)
+            let next_depth = cur_depth + 1
+            if max_depth >= 0 && next_depth > max_depth {
+                continue
+            }
+            let _ = buf_clear(ent_buf)
+            let n_ent = buf_readdir_typed(cur_dir_buf, ent_buf)
+            if n_ent <= 0 {
+                continue
+            }
+            var disp_start = 0
+            if root_is_dot == 1 && d_len == 1 && buf_get(cur_dir_buf, 0) == 46 {
+                disp_start = 1
+            } else if root_is_dot == 1 && d_len >= 2 && buf_get(cur_dir_buf, 0) == 46 && buf_get(cur_dir_buf, 1) == 47 {
+                disp_start = 2
+            }
+            var disp_len = d_len - disp_start
+            let cur_ends_slash = if d_len > 0 && buf_get(cur_dir_buf, d_len - 1) == 47 {
+                1
+            } else {
+                0
+            }
+            let disp_ends_slash = if disp_len > 0 && buf_get(cur_dir_buf, disp_start + disp_len - 1) == 47 {
+                1
+            } else {
+                0
+            }
+            let elen = buf_len(ent_buf)
+            var pos_b = 0
+            while pos_b < elen {
+                if max_results >= 0 && total_hits >= max_results {
+                    break
+                }
+                let kind = buf_get(ent_buf, pos_b)
+                let name_off = pos_b + 1
+                let zpos = buf_find_byte(ent_buf, 0, name_off)
+                if zpos < 0 {
+                    break
+                }
+                let name_len = zpos - name_off
+                pos_b = zpos + 1
+                if name_len <= 0 {
+                    continue
+                }
+                if hidden == 0 && buf_get(ent_buf, name_off) == 46 {
+                    continue
+                }
+                if no_ignore == 0 {
+                    if name_len == 4 && fd_buf_eq_lit(ent_buf, name_off, name_len, ign_git) == 1 || name_len == 6 && fd_buf_eq_lit(ent_buf, name_off, name_len, ign_target) == 1 || name_len == 12 && fd_buf_eq_lit(ent_buf, name_off, name_len, ign_nm) == 1 || name_len == 7 && fd_buf_eq_lit(ent_buf, name_off, name_len, ign_direnv) == 1 || name_len == 11 && fd_buf_eq_lit(ent_buf, name_off, name_len, ign_pyc) == 1 || name_len == 14 && fd_buf_eq_lit(ent_buf, name_off, name_len, ign_tkc) == 1 {
+                        continue
+                    }
+                }
+                let is_dir = if kind == 100 {
+                    1
+                } else {
+                    0
+                }
+                let is_sym = if kind == 108 {
+                    1
+                } else {
+                    0
+                }
+                let is_file = if kind == 102 {
+                    1
+                } else {
+                    0
+                }
+                if n_excludes > 0 {
+                    let nm_s = buf_to_str(ent_buf, name_off, name_len)
+                    let full_s = path_join(buf_to_str(cur_dir_buf, 0, d_len), nm_s)
+                    let disp_s = explore_clean_display_path(root, full_s, abs_path)
+                    if explore_matches_any_glob(excludes, nm_s, disp_s) == 1 {
+                        continue
+                    }
+                }
+                if is_dir == 1 && (max_depth < 0 || next_depth < max_depth) {
+                    let new_off = buf_len(stack_buf)
+                    let _ = buf_push_buf(stack_buf, cur_dir_buf, 0, d_len)
+                    if cur_ends_slash == 0 {
+                        let _ = buf_push(stack_buf, 47)
+                    }
+                    let _ = buf_push_buf(stack_buf, ent_buf, name_off, name_len)
+                    let new_len = buf_len(stack_buf) - new_off
+                    sp_top = sp_top + 1
+                    if sp_top < arr_len(stack_offs) {
+                        let _ = arr_set(stack_offs, sp_top, new_off)
+                        let _ = arr_set(stack_lens, sp_top, new_len)
+                        let _ = arr_set(stack_depths, sp_top, next_depth)
+                    } else {
+                        let _ = arr_push(stack_offs, new_off)
+                        let _ = arr_push(stack_lens, new_len)
+                        let _ = arr_push(stack_depths, next_depth)
+                    }
+                }
+                if next_depth < min_depth {
+                    continue
+                }
+                if type_mask != 0 {
+                    var type_ok = 0
+                    if type_mask & 1 != 0 && is_file == 1 {
+                        type_ok = 1
+                    }
+                    if type_mask & 2 != 0 && is_dir == 1 {
+                        type_ok = 1
+                    }
+                    if type_mask & 4 != 0 && is_sym == 1 {
+                        type_ok = 1
+                    }
+                    if type_ok == 0 && type_mask & 24 != 0 {
+                        let full_s = path_join(buf_to_str(cur_dir_buf, 0, d_len), buf_to_str(ent_buf, name_off, name_len))
+                        if type_mask & 8 != 0 && is_file == 1 && fs_stat_mode(full_s) & 73 != 0 {
+                            type_ok = 1
+                        }
+                        if type_mask & 16 != 0 {
+                            if is_file == 1 && fs_stat_size(full_s) == 0 {
+                                type_ok = 1
+                            }
+                            if is_dir == 1 && fs_readdir(full_s).len() == 0 {
+                                type_ok = 1
+                            }
+                        }
+                    }
+                    if type_ok == 0 {
+                        continue
+                    }
+                }
+                if n_exts > 0 {
+                    var ext_ok = 0
+                    var ei = 0
+                    while ei < n_exts {
+                        if fd_buf_ends_with_ci(ent_buf, name_off, name_len, arr_get(ext_bufs, ei)) == 1 {
+                            ext_ok = 1
+                            break
+                        }
+                        ei = ei + 1
+                    }
+                    if ext_ok == 0 {
+                        continue
+                    }
+                }
+                if pat_len > 0 {
+                    if use_glob == 0 && full_path == 0 {
+                        if ignore_case == 1 {
+                            if fd_buf_contains_ci(ent_buf, name_off, name_len, pat_buf) == 0 {
+                                continue
+                            }
+                        } else {
+                            if buf_find_sub(ent_buf, name_off, zpos, pat_buf, 0, pat_len) < 0 {
+                                continue
+                            }
+                        }
+                    } else {
+                        let nm_s = buf_to_str(ent_buf, name_off, name_len)
+                        let mt = if full_path == 1 {
+                            explore_clean_display_path(root, path_join(buf_to_str(cur_dir_buf, 0, d_len), nm_s), abs_path)
+                        } else {
+                            nm_s
+                        }
+                        if explore_matches_pattern(mt, pattern, use_glob, ignore_case) == 0 {
+                            continue
+                        }
+                    }
+                }
+                if size_mode != 0 {
+                    let full_s = path_join(buf_to_str(cur_dir_buf, 0, d_len), buf_to_str(ent_buf, name_off, name_len))
+                    let fsz = fs_stat_size(full_s)
+                    if size_mode == 1 && fsz < size_bytes {
+                        continue
+                    }
+                    if size_mode == 2 && fsz > size_bytes {
+                        continue
+                    }
+                    if size_mode == 3 && fsz != size_bytes {
+                        continue
+                    }
+                }
+                if abs_path == 1 || use_color == 1 {
+                    let full_s = path_join(buf_to_str(cur_dir_buf, 0, d_len), buf_to_str(ent_buf, name_off, name_len))
+                    let disp = explore_clean_display_path(root, full_s, abs_path)
+                    if use_color == 1 {
+                        if is_dir == 1 {
+                            let _ = buf_push_str(out_buf, "\x1b[1;34m")
+                            let _ = buf_push_str(out_buf, disp)
+                            let _ = buf_push_str(out_buf, "\x1b[0m")
+                        } else if is_sym == 1 {
+                            let _ = buf_push_str(out_buf, "\x1b[36m")
+                            let _ = buf_push_str(out_buf, disp)
+                            let _ = buf_push_str(out_buf, "\x1b[0m")
+                        } else if fs_stat_mode(full_s) & 73 != 0 {
+                            let _ = buf_push_str(out_buf, "\x1b[1;32m")
+                            let _ = buf_push_str(out_buf, disp)
+                            let _ = buf_push_str(out_buf, "\x1b[0m")
+                        } else {
+                            let _ = buf_push_str(out_buf, disp)
+                        }
+                    } else {
+                        let _ = buf_push_str(out_buf, disp)
+                    }
+                } else {
+                    if disp_len > 0 {
+                        let _ = buf_push_buf(out_buf, cur_dir_buf, disp_start, disp_len)
+                        if disp_ends_slash == 0 {
+                            let _ = buf_push(out_buf, 47)
+                        }
+                    }
+                    let _ = buf_push_buf(out_buf, ent_buf, name_off, name_len)
+                }
+                if print0 == 1 {
+                    let _ = buf_push(out_buf, 0)
+                } else {
+                    let _ = buf_push(out_buf, 10)
+                }
+                total_hits = total_hits + 1
+                if buf_len(out_buf) >= 120000 {
+                    let _ = buf_write_stdout(out_buf)
+                    let _ = buf_clear(out_buf)
+                }
+            }
+        }
+        r_idx = r_idx + 1
+    }
+    if buf_len(out_buf) > 0 {
+        let _ = buf_write_stdout(out_buf)
+    }
+    var fi = 0
+    while fi < n_exts {
+        let _ = buf_free(arr_get(ext_bufs, fi))
+        fi = fi + 1
+    }
+    let _ = arr_free(ext_bufs)
+    let _ = arr_free(stack_offs)
+    let _ = arr_free(stack_lens)
+    let _ = arr_free(stack_depths)
+    let _ = buf_free(ign_git)
+    let _ = buf_free(ign_target)
+    let _ = buf_free(ign_nm)
+    let _ = buf_free(ign_direnv)
+    let _ = buf_free(ign_pyc)
+    let _ = buf_free(ign_tkc)
+    let _ = buf_free(pat_buf)
+    let _ = buf_free(ent_buf)
+    let _ = buf_free(cur_dir_buf)
+    let _ = buf_free(stack_buf)
+    let _ = buf_free(out_buf)
+    return 0
+}
+
+fn ncdu_scan_tree(root: Str, excludes: StrVec, sizes_map: StrMap, counts_map: StrMap, kinds_map: StrMap, children_map: StrMap) -> i64 {
+    let order = svec_new()
+    let stack = svec_new()
+    let _ = stack.push(root)
+    let _ = kinds_map.set_i64(root, 1)
+    var top = 0
+    while top >= 0 {
+        let dir = stack.get(top)
+        top = top - 1
+        let _ = order.push(dir)
+        let entries = fs_readdir(dir)
+        let _ = entries.sort()
+        let _ = sbuf_begin()
+        var first = 1
+        var ei = 0
+        while ei < entries.len() {
+            let name = entries.get(ei)
+            ei = ei + 1
+            let full = path_join(dir, name)
+            if excludes.len() > 0 && explore_matches_any_glob(excludes, name, full) == 1 {
+                continue
+            }
+            if first == 0 {
+                let _ = sbuf_push_str("\n")
+            }
+            let _ = sbuf_push_str(name)
+            first = 0
+            let is_sym = fs_stat_is_symlink(full)
+            if is_sym == 1 {
+                let sz = fs_stat_size(full)
+                let _ = sizes_map.set_i64(full, if sz > 0 {
+                    sz
+                } else {
+                    0
+                })
+                let _ = counts_map.set_i64(full, 1)
+                let _ = kinds_map.set_i64(full, 2)
+            } else if fs_stat_is_dir(full) == 1 {
+                let _ = kinds_map.set_i64(full, 1)
+                top = top + 1
+                if top < stack.len() {
+                    let _ = stack.set(top, full)
+                } else {
+                    let _ = stack.push(full)
+                }
+            } else {
+                let sz = fs_stat_size(full)
+                let _ = sizes_map.set_i64(full, if sz > 0 {
+                    sz
+                } else {
+                    0
+                })
+                let _ = counts_map.set_i64(full, 1)
+                let _ = kinds_map.set_i64(full, 0)
+            }
+        }
+        let child_list = sbuf_finish()
+        let _ = children_map.set(dir, child_list)
+    }
+    var oi = order.len() - 1
+    while oi >= 0 {
+        let dir = order.get(oi)
+        let child_list = children_map.get(dir)
+        var d_size = 0
+        var d_count = 0
+        if child_list.len() > 0 {
+            let n = child_list.split_count("\n")
+            var ci = 0
+            while ci < n {
+                let cname = child_list.split_get("\n", ci)
+                let full = path_join(dir, cname)
+                d_size = d_size + sizes_map.get_i64(full)
+                d_count = d_count + counts_map.get_i64(full)
+                ci = ci + 1
+            }
+        }
+        let _ = sizes_map.set_i64(dir, d_size)
+        let _ = counts_map.set_i64(dir, d_count + 1)
+        oi = oi - 1
+    }
+    return sizes_map.get_i64(root)
+}
+
+fn explore_str_cmp(a: Str, b: Str) -> i64 {
+    let ba = buf_from_str(a)
+    let bb = buf_from_str(b)
+    let na = buf_len(ba)
+    let nb = buf_len(bb)
+    let m = if na < nb {
+        na
+    } else {
+        nb
+    }
+    var c = buf_cmp(ba, 0, bb, 0, m)
+    if c == 0 {
+        if na < nb {
+            c = -1
+        } else if na > nb {
+            c = 1
+        }
+    }
+    let _ = buf_free(ba)
+    let _ = buf_free(bb)
+    return c
+}
+
+fn ncdu_sort_children(dir: Str, names: StrVec, sizes_map: StrMap, counts_map: StrMap, sort_mode: i64, sort_asc: i64) -> StrVec {
+    let out = svec_new()
+    var i = 0
+    while i < names.len() {
+        let _ = out.push(names.get(i))
+        i = i + 1
+    }
+    let n = out.len()
+    var a = 1
+    while a < n {
+        let key_name = out.get(a)
+        let key_path = path_join(dir, key_name)
+        let key_sz = sizes_map.get_i64(key_path)
+        let key_cnt = counts_map.get_i64(key_path)
+        var b = a - 1
+        while b >= 0 {
+            let cur_name = out.get(b)
+            let cur_path = path_join(dir, cur_name)
+            var swap = 0
+            if sort_mode == 0 {
+                let cur_sz = sizes_map.get_i64(cur_path)
+                if sort_asc == 0 {
+                    if cur_sz < key_sz {
+                        swap = 1
+                    }
+                } else {
+                    if cur_sz > key_sz {
+                        swap = 1
+                    }
+                }
+            } else if sort_mode == 2 {
+                let cur_cnt = counts_map.get_i64(cur_path)
+                if sort_asc == 0 {
+                    if cur_cnt < key_cnt {
+                        swap = 1
+                    }
+                } else {
+                    if cur_cnt > key_cnt {
+                        swap = 1
+                    }
+                }
+            } else {
+                let c = explore_str_cmp(cur_name, key_name)
+                if sort_asc == 0 {
+                    if c > 0 {
+                        swap = 1
+                    }
+                } else {
+                    if c < 0 {
+                        swap = 1
+                    }
+                }
+            }
+            if swap == 0 {
+                break
+            }
+            let _ = out.set(b + 1, cur_name)
+            b = b - 1
+        }
+        let _ = out.set(b + 1, key_name)
+        a = a + 1
+    }
+    return out
+}
+
+fn ncdu_make_bar(sz: i64, max_sz: i64, width: i64) -> Str {
+    var filled = 0
+    if max_sz > 0 && sz > 0 {
+        filled = sz * width / max_sz
+        if filled > width {
+            filled = width
+        }
+        if filled == 0 {
+            filled = 1
+        }
+    }
+    let _ = sbuf_begin()
+    let _ = sbuf_push_str("[")
+    var i = 0
+    while i < width {
+        if i < filled {
+            let _ = sbuf_push_str("#")
+        } else {
+            let _ = sbuf_push_str(" ")
+        }
+        i = i + 1
+    }
+    let _ = sbuf_push_str("]")
+    return sbuf_finish()
+}
+
+fn ncdu_export_json(root: Str, sizes_map: StrMap, counts_map: StrMap, kinds_map: StrMap, children_map: StrMap, out_path: Str) -> i64 {
+    let dir_sz = sizes_map.get_i64(root)
+    let dir_cnt = counts_map.get_i64(root)
+    let child_list = children_map.get(root)
+    let names = svec_new()
+    if child_list.len() > 0 {
+        let n = child_list.split_count("\n")
+        var ci = 0
+        while ci < n {
+            let _ = names.push(child_list.split_get("\n", ci))
+            ci = ci + 1
+        }
+    }
+    let sorted = ncdu_sort_children(root, names, sizes_map, counts_map, 0, 0)
+    let _ = sbuf_begin()
+    let _ = sbuf_push_str("{\"tool\":\"tekbox-ncdu\",\"root\":\"")
+    let _ = sbuf_push_str(json_escape(root))
+    let _ = sbuf_push_str("\",\"total_bytes\":")
+    let _ = sbuf_push_i64(dir_sz)
+    let _ = sbuf_push_str(",\"total_items\":")
+    let _ = sbuf_push_i64(dir_cnt)
+    let _ = sbuf_push_str(",\"entries\":[")
+    var i = 0
+    while i < sorted.len() {
+        let name = sorted.get(i)
+        let full = path_join(root, name)
+        let sz = sizes_map.get_i64(full)
+        let cnt = counts_map.get_i64(full)
+        let kind = kinds_map.get_i64(full)
+        let kstr = if kind == 1 {
+            "dir"
+        } else {
+            if kind == 2 {
+                "symlink"
+            } else {
+                "file"
+            }
+        }
+        if i > 0 {
+            let _ = sbuf_push_str(",")
+        }
+        let _ = sbuf_push_str("{\"name\":\"")
+        let _ = sbuf_push_str(json_escape(name))
+        let _ = sbuf_push_str("\",\"kind\":\"")
+        let _ = sbuf_push_str(kstr)
+        let _ = sbuf_push_str("\",\"bytes\":")
+        let _ = sbuf_push_i64(sz)
+        let _ = sbuf_push_str(",\"items\":")
+        let _ = sbuf_push_i64(cnt)
+        let _ = sbuf_push_str("}")
+        i = i + 1
+    }
+    let _ = sbuf_push_str("]}\n")
+    let payload = sbuf_finish()
+    if out_path.len() > 0 && out_path.eq("-") == 0 {
+        if fs_write_str(out_path, payload) == 0 {
+            let _ = stderr_write(f"ncdu: failed to write {out_path}\n")
+            return 1
+        }
+        return 0
+    }
+    let _ = stdout_write(payload)
+    let _ = stdout_flush()
+    return 0
+}
+
+fn ncdu_print_batch(root: Str, sizes_map: StrMap, counts_map: StrMap, kinds_map: StrMap, children_map: StrMap, sort_mode: i64, sort_asc: i64, apparent_bytes: i64, top_n: i64) -> i64 {
+    let total = sizes_map.get_i64(root)
+    let items = counts_map.get_i64(root)
+    let child_list = children_map.get(root)
+    let names = svec_new()
+    if child_list.len() > 0 {
+        let n = child_list.split_count("\n")
+        var ci = 0
+        while ci < n {
+            let _ = names.push(child_list.split_get("\n", ci))
+            ci = ci + 1
+        }
+    }
+    let sorted = ncdu_sort_children(root, names, sizes_map, counts_map, sort_mode, sort_asc)
+    var max_sz = 0
+    var mi = 0
+    while mi < sorted.len() {
+        let sz = sizes_map.get_i64(path_join(root, sorted.get(mi)))
+        if sz > max_sz {
+            max_sz = sz
+        }
+        mi = mi + 1
+    }
+    let _ = sbuf_begin()
+    let _ = sbuf_push_str("--- ")
+    let _ = sbuf_push_str(root)
+    let _ = sbuf_push_str("  (Total: ")
+    let _ = sbuf_push_str(explore_fmt_size(total, apparent_bytes))
+    let _ = sbuf_push_str(", Items: ")
+    let _ = sbuf_push_i64(items)
+    let _ = sbuf_push_str(") ---\n")
+    var limit = sorted.len()
+    if top_n > 0 && top_n < limit {
+        limit = top_n
+    }
+    var i = 0
+    while i < limit {
+        let name = sorted.get(i)
+        let full = path_join(root, name)
+        let sz = sizes_map.get_i64(full)
+        let cnt = counts_map.get_i64(full)
+        let kind = kinds_map.get_i64(full)
+        let pct10 = if total > 0 {
+            sz * 1000 / total
+        } else {
+            0
+        }
+        let sz_col = explore_fmt_size(sz, apparent_bytes).pad_left(10)
+        let pct_col = f"{pct10 / 10}.{pct10 % 10}%".pad_left(6)
+        let bar = ncdu_make_bar(sz, max_sz, 12)
+        let suffix = if kind == 1 {
+            "/"
+        } else {
+            if kind == 2 {
+                "@"
+            } else {
+                ""
+            }
+        }
+        let _ = sbuf_push_str(sz_col)
+        let _ = sbuf_push_str("  ")
+        let _ = sbuf_push_str(bar)
+        let _ = sbuf_push_str("  ")
+        let _ = sbuf_push_str(pct_col)
+        let _ = sbuf_push_str("  ")
+        let _ = sbuf_push_str(f"{cnt}".pad_left(6))
+        let _ = sbuf_push_str("  ")
+        let _ = sbuf_push_str(name)
+        let _ = sbuf_push_str(suffix)
+        let _ = sbuf_push_str("\n")
+        i = i + 1
+    }
+    let _ = stdout_write(sbuf_finish())
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_ncdu(args: StrVec) -> i64 {
+    var root = "."
+    var batch = 0
+    var json_out = 0
+    var out_file = ""
+    var read_only = 0
+    var apparent_bytes = 0
+    var sort_mode = 0
+    var sort_asc = 0
+    var top_n = 0
+    let excludes = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("--batch") == 1 || a.eq("-b") == 1 {
+            batch = 1
+        } else if a.eq("--json") == 1 {
+            json_out = 1
+        } else if (a.eq("-o") == 1 || a.eq("--output") == 1) && i + 1 < args.len() {
+            i = i + 1
+            out_file = args.get(i)
+            json_out = 1
+        } else if a.eq("-r") == 1 || a.eq("--read-only") == 1 {
+            read_only = 1
+        } else if a.eq("--apparent-bytes") == 1 {
+            apparent_bytes = 1
+        } else if (a.eq("--exclude") == 1 || a.eq("-x") == 1) && i + 1 < args.len() {
+            i = i + 1
+            let _ = excludes.push(args.get(i))
+        } else if a.starts_with("--exclude=") == 1 {
+            let _ = excludes.push(a.slice(10, a.len()))
+        } else if (a.eq("-n") == 1 || a.eq("--top") == 1) && i + 1 < args.len() {
+            i = i + 1
+            top_n = args.get(i).to_i64(0)
+        } else if a.eq("--sort") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let sm = args.get(i)
+            if sm.eq("name") == 1 {
+                sort_mode = 1
+            } else if sm.eq("count") == 1 || sm.eq("items") == 1 {
+                sort_mode = 2
+            } else {
+                sort_mode = 0
+            }
+        } else if a.starts_with("-") == 0 {
+            root = a
+        }
+        i = i + 1
+    }
+    if fs_stat_is_dir(root) != 1 {
+        let _ = stderr_write(f"ncdu: '{root}' is not a directory\n")
+        return 1
+    }
+    let abs_root = fs_realpath(root)
+    if abs_root.len() > 0 {
+        root = abs_root
+    }
+    let sizes_map = smap_new()
+    let counts_map = smap_new()
+    let kinds_map = smap_new()
+    let children_map = smap_new()
+    let _ = ncdu_scan_tree(root, excludes, sizes_map, counts_map, kinds_map, children_map)
+    if json_out == 1 {
+        return ncdu_export_json(root, sizes_map, counts_map, kinds_map, children_map, out_file)
+    }
+    if batch == 1 || io_isatty(0) == 0 || io_isatty(1) == 0 {
+        return ncdu_print_batch(root, sizes_map, counts_map, kinds_map, children_map, sort_mode, sort_asc, apparent_bytes, top_n)
+    }
+    let _ = tui_enter()
+    let _ = tui_enable_mouse(1)
+    let _ = tui_set_title(f"tekbox ncdu — {root}")
+    var cur_dir = root
+    var cursor = 0
+    var scroll = 0
+    var show_help = 0
+    var confirm_delete = 0
+    var filtering = 0
+    var filter_q = ""
+    var cols = tui_cols()
+    var rows = tui_rows()
+    var status_msg = "j/k:move  Enter/l:open  h:up  /:filter  s/n/c:sort  D:delete  r:rescan  ?:help  q:quit"
+    var running = 1
+    while running == 1 {
+        let view_h = if rows > 6 {
+            rows - 5
+        } else {
+            4
+        }
+        let total = sizes_map.get_i64(cur_dir)
+        let items = counts_map.get_i64(cur_dir)
+        let child_list = children_map.get(cur_dir)
+        let raw_names = svec_new()
+        let fq_low = filter_q.to_lower()
+        if child_list.len() > 0 {
+            let n = child_list.split_count("\n")
+            var ci = 0
+            while ci < n {
+                let nm = child_list.split_get("\n", ci)
+                if fq_low.len() == 0 || nm.to_lower().contains(fq_low) == 1 {
+                    let _ = raw_names.push(nm)
+                }
+                ci = ci + 1
+            }
+        }
+        let sorted = ncdu_sort_children(cur_dir, raw_names, sizes_map, counts_map, sort_mode, sort_asc)
+        let has_parent = if cur_dir.eq(root) == 1 {
+            0
+        } else {
+            1
+        }
+        let row_count = sorted.len() + has_parent
+        if row_count == 0 {
+            cursor = 0
+        } else if cursor >= row_count {
+            cursor = row_count - 1
+        }
+        if cursor < 0 {
+            cursor = 0
+        }
+        if cursor < scroll {
+            scroll = cursor
+        }
+        if cursor >= scroll + view_h {
+            scroll = cursor - view_h + 1
+        }
+        if scroll < 0 {
+            scroll = 0
+        }
+        var max_sz = 0
+        var mi = 0
+        while mi < sorted.len() {
+            let sz = sizes_map.get_i64(path_join(cur_dir, sorted.get(mi)))
+            if sz > max_sz {
+                max_sz = sz
+            }
+            mi = mi + 1
+        }
+        let sort_lbl = if sort_mode == 0 {
+            "size"
+        } else {
+            if sort_mode == 1 {
+                "name"
+            } else {
+                "items"
+            }
+        }
+        let ord_lbl = if sort_asc == 0 {
+            "desc"
+        } else {
+            "asc"
+        }
+        var rule_w = cols
+        if rule_w < 20 {
+            rule_w = 20
+        }
+        if rule_w > 240 {
+            rule_w = 240
+        }
+        let _ = sbuf_begin()
+        let _ = sbuf_push_str("\x1b[1;48;5;62;38;5;231m tekbox ncdu  |  ")
+        let _ = sbuf_push_str(cur_dir)
+        let _ = sbuf_push_str("  |  Total: ")
+        let _ = sbuf_push_str(explore_fmt_size(total, apparent_bytes))
+        let _ = sbuf_push_str("  Items: ")
+        let _ = sbuf_push_i64(items)
+        let _ = sbuf_push_str("  Sort: ")
+        let _ = sbuf_push_str(sort_lbl)
+        let _ = sbuf_push_str("(")
+        let _ = sbuf_push_str(ord_lbl)
+        let _ = sbuf_push_str(") \x1b[0m\n\x1b[38;5;240m")
+        var ri = 0
+        while ri < rule_w {
+            let _ = sbuf_push_str("─")
+            ri = ri + 1
+        }
+        let _ = sbuf_push_str("\x1b[0m\n")
+        if show_help == 1 {
+            let _ = sbuf_push_str("  Keys & Mouse:\n")
+            let _ = sbuf_push_str("    j / Down, k / Up   Move cursor (also mouse wheel & click)\n")
+            let _ = sbuf_push_str("    PgUp / PgDn, u / d Page up / down\n")
+            let _ = sbuf_push_str("    Home / g, End / G  Jump to top / bottom\n")
+            let _ = sbuf_push_str("    Enter / Right / l  Enter selected directory\n")
+            let _ = sbuf_push_str("    Left / h / Backsp  Go to parent directory\n")
+            let _ = sbuf_push_str("    /                  Live filter entries (Esc clears, Enter locks)\n")
+            let _ = sbuf_push_str("    s / n / c          Sort by size / name / item count (toggle asc/desc)\n")
+            let _ = sbuf_push_str("    a                  Toggle human-readable vs exact bytes\n")
+            let _ = sbuf_push_str("    D                  Delete selected entry (with confirmation; off under -r)\n")
+            let _ = sbuf_push_str("    r                  Rescan tree from root\n")
+            let _ = sbuf_push_str("    ? / q / Esc        Close help / quit\n")
+        } else if row_count == 0 {
+            if filter_q.len() > 0 {
+                let _ = sbuf_push_str(f"  (no entries match filter '{filter_q}')\n")
+            } else {
+                let _ = sbuf_push_str("  (empty directory)\n")
+            }
+        } else {
+            var line_i = 0
+            while line_i < view_h {
+                let idx = scroll + line_i
+                if idx < row_count {
+                    let is_sel = if idx == cursor {
+                        1
+                    } else {
+                        0
+                    }
+                    if is_sel == 1 {
+                        let _ = sbuf_push_str("\x1b[1;48;5;62;38;5;231m▸ ")
+                    } else {
+                        let _ = sbuf_push_str("  ")
+                    }
+                    if has_parent == 1 && idx == 0 {
+                        let _ = sbuf_push_str("                                  ../")
+                    } else {
+                        let si = idx - has_parent
+                        let name = sorted.get(si)
+                        let full = path_join(cur_dir, name)
+                        let sz = sizes_map.get_i64(full)
+                        let cnt = counts_map.get_i64(full)
+                        let kind = kinds_map.get_i64(full)
+                        let pct10 = if total > 0 {
+                            sz * 1000 / total
+                        } else {
+                            0
+                        }
+                        let sz_col = explore_fmt_size(sz, apparent_bytes).pad_left(10)
+                        let bar = ncdu_make_bar(sz, max_sz, 10)
+                        let pct_col = f"{pct10 / 10}.{pct10 % 10}%".pad_left(5)
+                        let cnt_col = f"{cnt}".pad_left(6)
+                        let suffix = if kind == 1 {
+                            "/"
+                        } else {
+                            if kind == 2 {
+                                "@"
+                            } else {
+                                ""
+                            }
+                        }
+                        let _ = sbuf_push_str(sz_col)
+                        let _ = sbuf_push_str(" ")
+                        let _ = sbuf_push_str(bar)
+                        let _ = sbuf_push_str(" ")
+                        let _ = sbuf_push_str(pct_col)
+                        let _ = sbuf_push_str(" ")
+                        let _ = sbuf_push_str(cnt_col)
+                        let _ = sbuf_push_str("  ")
+                        var disp_name = f"{name}{suffix}"
+                        let max_nw = if cols > 42 {
+                            cols - 42
+                        } else {
+                            24
+                        }
+                        if disp_name.len() > max_nw {
+                            disp_name = disp_name.slice(0, max_nw)
+                        }
+                        let _ = sbuf_push_str(disp_name)
+                    }
+                    if is_sel == 1 {
+                        let _ = sbuf_push_str("\x1b[0m")
+                    }
+                }
+                let _ = sbuf_push_str("\n")
+                line_i = line_i + 1
+            }
+        }
+        let _ = sbuf_push_str("\x1b[38;5;240m")
+        var ri2 = 0
+        while ri2 < rule_w {
+            let _ = sbuf_push_str("─")
+            ri2 = ri2 + 1
+        }
+        let _ = sbuf_push_str("\x1b[0m\n")
+        if confirm_delete == 1 && row_count > has_parent && cursor >= has_parent {
+            let del_name = sorted.get(cursor - has_parent)
+            let _ = sbuf_push_str("\x1b[1;31mDELETE '")
+            let _ = sbuf_push_str(del_name)
+            let _ = sbuf_push_str("'? Press 'y' to confirm or any other key to cancel.\x1b[0m")
+        } else if filtering == 1 {
+            let _ = sbuf_push_str(f"\x1b[1;38;5;81mFilter:\x1b[0m {filter_q}\x1b[7m \x1b[0m  \x1b[2m(Enter to lock, Esc to clear)\x1b[0m")
+        } else if filter_q.len() > 0 {
+            let _ = sbuf_push_str(f"\x1b[38;5;81m[/{filter_q}]\x1b[0m  {status_msg}")
+        } else {
+            let _ = sbuf_push_str(status_msg)
+        }
+        let _ = tui_render_diff(sbuf_finish())
+        let ev = tui_poll_event(200)
+        if ev.len() == 0 {
+            continue
+        }
+        if ev.starts_with("resize:") == 1 {
+            cols = ev.split_get(":", 1).to_i64(cols)
+            rows = ev.split_get(":", 2).to_i64(rows)
+            continue
+        }
+        if confirm_delete == 1 {
+            if ev.eq("y") == 1 && cursor >= has_parent {
+                let del_name = sorted.get(cursor - has_parent)
+                let del_full = path_join(cur_dir, del_name)
+                let del_kind = kinds_map.get_i64(del_full)
+                var ok = 0
+                if del_kind == 1 {
+                    ok = fs_remove_dir_all(del_full)
+                } else {
+                    ok = fs_remove(del_full)
+                }
+                if ok == 1 {
+                    let _ = ncdu_scan_tree(root, excludes, sizes_map, counts_map, kinds_map, children_map)
+                    status_msg = f"Deleted '{del_name}'"
+                } else {
+                    status_msg = f"Failed to delete '{del_name}'"
+                }
+            } else {
+                status_msg = "Delete cancelled"
+            }
+            confirm_delete = 0
+            continue
+        }
+        if filtering == 1 {
+            if ev.eq("esc") == 1 {
+                filtering = 0
+                filter_q = ""
+                cursor = 0
+                scroll = 0
+            } else if ev.eq("enter") == 1 {
+                filtering = 0
+            } else if ev.eq("backspace") == 1 {
+                if filter_q.len() > 0 {
+                    filter_q = filter_q.slice(0, filter_q.len() - 1)
+                    cursor = 0
+                    scroll = 0
+                }
+            } else if ev.eq("ctrl-u") == 1 {
+                filter_q = ""
+                cursor = 0
+                scroll = 0
+            } else if ev.len() == 1 && ev.eq("ctrl-c") == 0 {
+                filter_q = f"{filter_q}{ev}"
+                cursor = 0
+                scroll = 0
+            }
+            continue
+        }
+        if show_help == 1 {
+            if ev.eq("?") == 1 || ev.eq("q") == 1 || ev.eq("esc") == 1 || ev.eq("enter") == 1 {
+                show_help = 0
+            }
+            continue
+        }
+        if ev.starts_with("mouse:scroll_down:") == 1 {
+            if cursor + 1 < row_count {
+                cursor = cursor + 1
+            }
+            continue
+        }
+        if ev.starts_with("mouse:scroll_up:") == 1 {
+            if cursor > 0 {
+                cursor = cursor - 1
+            }
+            continue
+        }
+        if ev.starts_with("mouse:down:left:") == 1 {
+            let my = ev.split_get(":", 4).to_i64(0)
+            let clicked = scroll + (my - 3)
+            if my >= 3 && clicked >= 0 && clicked < row_count {
+                if clicked == cursor {
+                    if has_parent == 1 && cursor == 0 {
+                        let parent_dir = path_dirname(cur_dir)
+                        if parent_dir.len() > 0 {
+                            cur_dir = parent_dir
+                            cursor = 0
+                            scroll = 0
+                            filter_q = ""
+                        }
+                    } else if cursor >= has_parent && cursor - has_parent < sorted.len() {
+                        let sel_full = path_join(cur_dir, sorted.get(cursor - has_parent))
+                        if kinds_map.get_i64(sel_full) == 1 {
+                            cur_dir = sel_full
+                            cursor = 0
+                            scroll = 0
+                            filter_q = ""
+                        }
+                    }
+                } else {
+                    cursor = clicked
+                }
+            }
+            continue
+        }
+        if ev.eq("q") == 1 || ev.eq("esc") == 1 || ev.eq("ctrl-c") == 1 {
+            running = 0
+        } else if ev.eq("?") == 1 {
+            show_help = 1
+        } else if ev.eq("/") == 1 {
+            filtering = 1
+        } else if ev.eq("j") == 1 || ev.eq("down") == 1 {
+            if cursor + 1 < row_count {
+                cursor = cursor + 1
+            }
+        } else if ev.eq("k") == 1 || ev.eq("up") == 1 {
+            if cursor > 0 {
+                cursor = cursor - 1
+            }
+        } else if ev.eq("g") == 1 || ev.eq("home") == 1 {
+            cursor = 0
+            scroll = 0
+        } else if ev.eq("G") == 1 || ev.eq("end") == 1 {
+            if row_count > 0 {
+                cursor = row_count - 1
+            }
+        } else if ev.eq("d") == 1 || ev.eq("pgdn") == 1 {
+            cursor = cursor + (view_h / 2 + 1)
+            if cursor >= row_count && row_count > 0 {
+                cursor = row_count - 1
+            }
+        } else if ev.eq("u") == 1 || ev.eq("pgup") == 1 {
+            cursor = cursor - (view_h / 2 + 1)
+            if cursor < 0 {
+                cursor = 0
+            }
+        } else if ev.eq("enter") == 1 || ev.eq("right") == 1 || ev.eq("l") == 1 {
+            if has_parent == 1 && cursor == 0 {
+                let parent_dir = path_dirname(cur_dir)
+                if parent_dir.len() > 0 {
+                    cur_dir = parent_dir
+                    cursor = 0
+                    scroll = 0
+                    filter_q = ""
+                }
+            } else if cursor >= has_parent && cursor - has_parent < sorted.len() {
+                let sel_name = sorted.get(cursor - has_parent)
+                let sel_full = path_join(cur_dir, sel_name)
+                if kinds_map.get_i64(sel_full) == 1 {
+                    cur_dir = sel_full
+                    cursor = 0
+                    scroll = 0
+                    filter_q = ""
+                }
+            }
+        } else if ev.eq("left") == 1 || ev.eq("h") == 1 || ev.eq("backspace") == 1 {
+            if has_parent == 1 {
+                let parent_dir = path_dirname(cur_dir)
+                if parent_dir.len() > 0 {
+                    cur_dir = parent_dir
+                    cursor = 0
+                    scroll = 0
+                    filter_q = ""
+                }
+            }
+        } else if ev.eq("s") == 1 {
+            if sort_mode == 0 {
+                sort_asc = 1 - sort_asc
+            } else {
+                sort_mode = 0
+                sort_asc = 0
+            }
+        } else if ev.eq("n") == 1 {
+            if sort_mode == 1 {
+                sort_asc = 1 - sort_asc
+            } else {
+                sort_mode = 1
+                sort_asc = 0
+            }
+        } else if ev.eq("c") == 1 {
+            if sort_mode == 2 {
+                sort_asc = 1 - sort_asc
+            } else {
+                sort_mode = 2
+                sort_asc = 0
+            }
+        } else if ev.eq("a") == 1 {
+            apparent_bytes = 1 - apparent_bytes
+        } else if ev.eq("r") == 1 {
+            let _ = ncdu_scan_tree(root, excludes, sizes_map, counts_map, kinds_map, children_map)
+            status_msg = "Rescanned disk usage"
+        } else if ev.eq("D") == 1 {
+            if read_only == 1 {
+                status_msg = "Read-only mode (-r): deletion disabled"
+            } else if cursor >= has_parent && cursor - has_parent < sorted.len() {
+                confirm_delete = 1
+            }
+        }
+    }
+    let _ = tui_leave()
+    return 0
+}

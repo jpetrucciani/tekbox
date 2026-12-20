@@ -1,0 +1,78 @@
+//! Classic Swiss-Army-Knife Unix/encoding/systems applets for `tekbox`:
+//! `which`, `kill`, `hex`, `xxd`, `file`, `ps`, `base64`, `base32`, `base58`,
+//! `dig`, `tr`, `tac`, `xargs`, `du`, `sleep`, `touch`, `ln`, `realpath`.
+pub fn app_which(args: StrVec) -> i64 {
+    return swiss_which(args)
+}
+
+pub fn app_kill(args: StrVec) -> i64
+    needs { SysRaw }
+{
+    trusted {
+        return swiss_kill(args)
+    }
+}
+
+pub fn app_xxd(args: StrVec) -> i64 {
+    return swiss_xxd(args)
+}
+
+pub fn app_file(args: StrVec) -> i64 {
+    return swiss_file(args)
+}
+
+pub fn app_ps(args: StrVec) -> i64 {
+    return swiss_ps(args)
+}
+
+pub fn app_base64(args: StrVec) -> i64 {
+    return swiss_base_codec(64, args)
+}
+
+pub fn app_base32(args: StrVec) -> i64 {
+    return swiss_base_codec(32, args)
+}
+
+pub fn app_base58(args: StrVec) -> i64 {
+    return swiss_base_codec(58, args)
+}
+
+pub fn app_dig(args: StrVec) -> i64 {
+    return swiss_dig(args)
+}
+
+pub fn app_tr(args: StrVec) -> i64 {
+    return swiss_tr(args)
+}
+
+pub fn app_tac(args: StrVec) -> i64 {
+    return swiss_tac(args)
+}
+
+pub fn app_xargs(args: StrVec) -> i64
+    needs { SysRaw }
+{
+    trusted {
+        return swiss_xargs(args)
+    }
+}
+
+pub fn app_du(args: StrVec) -> i64 {
+    return swiss_du(args)
+}
+
+pub fn app_sleep(args: StrVec) -> i64 {
+    return swiss_sleep(args)
+}
+
+pub fn app_touch(args: StrVec) -> i64 {
+    return swiss_touch(args)
+}
+
+pub fn app_ln(args: StrVec) -> i64 {
+    return swiss_ln(args)
+}
+
+pub fn app_realpath(args: StrVec) -> i64 {
+    return swiss_realpath(args)
+}

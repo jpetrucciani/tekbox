@@ -1,0 +1,1103 @@
+//! Pure native Tektite implementations of networking applets built on `std/net`
+//! buffer-native POSIX TCP/UDP/poll primitives:
+//! `dig` (RFC 1035 DNS), `serve` (hardened HTTP/1.1 static server), and `nc` (TCP/UDP client/server/probe).
+fn dns_type_code(s: Str) -> i64 {
+    let u = s.to_upper()
+    if u.eq("A") == 1 {
+        return 1
+    }
+    if u.eq("NS") == 1 {
+        return 2
+    }
+    if u.eq("CNAME") == 1 {
+        return 5
+    }
+    if u.eq("SOA") == 1 {
+        return 6
+    }
+    if u.eq("PTR") == 1 {
+        return 12
+    }
+    if u.eq("MX") == 1 {
+        return 15
+    }
+    if u.eq("TXT") == 1 {
+        return 16
+    }
+    if u.eq("AAAA") == 1 {
+        return 28
+    }
+    return 0
+}
+
+fn dns_type_name(t: i64) -> Str {
+    if t == 1 {
+        return "A"
+    }
+    if t == 2 {
+        return "NS"
+    }
+    if t == 5 {
+        return "CNAME"
+    }
+    if t == 6 {
+        return "SOA"
+    }
+    if t == 12 {
+        return "PTR"
+    }
+    if t == 15 {
+        return "MX"
+    }
+    if t == 16 {
+        return "TXT"
+    }
+    if t == 28 {
+        return "AAAA"
+    }
+    return f"TYPE{t}"
+}
+
+fn dns_read_u16_be(b: i64, off: i64) -> i64 {
+    return buf_get(b, off) << 8 | buf_get(b, off + 1)
+}
+
+fn dns_decode_name(b: i64, start_off: i64, next_out: i64) -> Str {
+    let n = buf_len(b)
+    let out = buf_new(128)
+    var pos = start_off
+    var jumped = 0
+    var jumps = 0
+    var terminated = 0
+    while pos >= 0 && pos < n && jumps < 16 {
+        let len = buf_get(b, pos)
+        if len == 0 {
+            if jumped == 0 {
+                let _ = arr_set(next_out, 0, pos + 1)
+            }
+            terminated = 1
+            break
+        }
+        if len & 192 == 192 {
+            if pos + 1 >= n {
+                break
+            }
+            if jumped == 0 {
+                let _ = arr_set(next_out, 0, pos + 2)
+                jumped = 1
+            }
+            pos = (len & 63) << 8 | buf_get(b, pos + 1)
+            jumps = jumps + 1
+            continue
+        }
+        if len & 192 != 0 || pos + 1 + len > n {
+            break
+        }
+        if buf_len(out) + len > 255 {
+            break
+        }
+        if buf_len(out) > 0 {
+            let _ = buf_push(out, 46)
+        }
+        let _ = buf_push_buf(out, b, pos + 1, len)
+        pos = pos + 1 + len
+    }
+    if terminated == 0 {
+        let _ = arr_set(next_out, 0, -1)
+    }
+    if buf_len(out) == 0 {
+        let _ = buf_push(out, 46)
+    } else {
+        let _ = buf_push(out, 46)
+    }
+    let s = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    return s
+}
+
+fn default_dns_server() -> Str {
+    let lines = io_read_lines("/etc/resolv.conf")
+    for line in lines {
+        let t = line.trim()
+        if t.starts_with("nameserver") == 1 {
+            let parts = split_ws_fields(t)
+            if parts.len() >= 2 {
+                return parts.get(1)
+            }
+        }
+    }
+    return "1.1.1.1"
+}
+
+pub fn tek_dig(args: StrVec) -> i64 {
+    var server = ""
+    var qname = ""
+    var qtype = 1
+    var short_mode = 0
+    var port = 53
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-p") == 1 && i + 1 < args.len() {
+            i = i + 1
+            port = args.get(i).to_i64(53)
+        } else if a.starts_with("@") == 1 && a.len() > 1 {
+            server = a.slice(1, a.len())
+        } else if a.eq("+short") == 1 {
+            short_mode = 1
+        } else if a.starts_with("+") == 1 {
+            port = port
+        } else if a.starts_with("-") == 1 {
+            port = port
+        } else {
+            let tc = dns_type_code(a)
+            if tc > 0 && qname.len() > 0 {
+                qtype = tc
+            } else if qname.len() == 0 {
+                qname = a
+            }
+        }
+        i = i + 1
+    }
+    if qname.len() == 0 {
+        let _ = eprint_str("usage: dig [@server] <name> [A|AAAA|CNAME|MX|NS|TXT|PTR] [+short]")
+        return 2
+    }
+    if server.len() == 0 {
+        server = default_dns_server()
+    }
+    let q = buf_new(512)
+    let txid = urandom_i64() & 65535
+    let _ = buf_push(q, ushr(txid, 8) & 255)
+    let _ = buf_push(q, txid & 255)
+    let _ = buf_push(q, 1)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 1)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 0)
+    let n_lbl = qname.split_count(".")
+    var li = 0
+    while li < n_lbl {
+        let lbl = qname.split_get(".", li)
+        if lbl.len() > 0 && lbl.len() <= 63 {
+            let _ = buf_push(q, lbl.len())
+            let _ = buf_push_str(q, lbl)
+        }
+        li = li + 1
+    }
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, ushr(qtype, 8) & 255)
+    let _ = buf_push(q, qtype & 255)
+    let _ = buf_push(q, 0)
+    let _ = buf_push(q, 1)
+    var ipv6 = 0
+    if server.contains(":") == 1 {
+        ipv6 = 1
+    }
+    let fd = net_udp_socket(ipv6)
+    if fd < 0 {
+        let _ = eprint_str("dig: failed to create UDP socket")
+        let _ = buf_free(q)
+        return 1
+    }
+    let t0 = unix_time_ms()
+    let sent = net_udp_send_to(fd, server, port, q, 0, buf_len(q))
+    let _ = buf_free(q)
+    if sent <= 0 {
+        let _ = net_close(fd)
+        let _ = eprint_str(f"dig: failed to send DNS query to {server}:{port}")
+        return 1
+    }
+    let resp = buf_new(4096)
+    let rlen = net_udp_recv(fd, resp, 4096, 3000)
+    let elapsed = unix_time_ms() - t0
+    let _ = net_close(fd)
+    if rlen < 12 {
+        let _ = buf_free(resp)
+        let _ = eprint_str(f"dig: connection timed out; no servers could be reached ({server})")
+        return 9
+    }
+    let resp_txid = dns_read_u16_be(resp, 0)
+    let resp_flags = dns_read_u16_be(resp, 2)
+    if resp_txid != txid || resp_flags & 32768 == 0 {
+        let _ = buf_free(resp)
+        let _ = eprint_str("dig: invalid DNS response (TXID or QR mismatch)")
+        return 1
+    }
+    let rcode = resp_flags & 15
+    if rcode != 0 && short_mode == 0 {
+        let _ = stdout_write(f";; ->>HEADER<<- status: RCODE={rcode}\n")
+    }
+    let qdcount = dns_read_u16_be(resp, 4)
+    let ancount = dns_read_u16_be(resp, 6)
+    let next_p = arr_new(1)
+    let _ = arr_push(next_p, 12)
+    var qi = 0
+    while qi < qdcount {
+        let qpos = arr_get(next_p, 0)
+        if qpos < 0 || qpos >= rlen {
+            break
+        }
+        let _ = dns_decode_name(resp, qpos, next_p)
+        let qnext = arr_get(next_p, 0)
+        if qnext < 0 || qnext + 4 > rlen {
+            let _ = arr_set(next_p, 0, -1)
+            break
+        }
+        let _ = arr_set(next_p, 0, qnext + 4)
+        qi = qi + 1
+    }
+    if short_mode == 0 {
+        let _ = stdout_write(f"; <<>> tekbox dig <<>> {qname} {dns_type_name(qtype)}\n")
+        let _ = stdout_write(f";; ANSWER SECTION: ({ancount} answers)\n")
+    }
+    var ai = 0
+    while ai < ancount {
+        let pos = arr_get(next_p, 0)
+        if pos < 0 || pos + 12 > rlen {
+            break
+        }
+        let aname = dns_decode_name(resp, pos, next_p)
+        let p = arr_get(next_p, 0)
+        if p < 0 || p + 10 > rlen {
+            break
+        }
+        let atype = dns_read_u16_be(resp, p)
+        let ttl = buf_read_u32_be(resp, p + 4)
+        let rdlen = dns_read_u16_be(resp, p + 8)
+        let rdata_off = p + 10
+        let _ = arr_set(next_p, 0, rdata_off + rdlen)
+        if rdata_off + rdlen > rlen {
+            break
+        }
+        var rdata = ""
+        if atype == 1 && rdlen == 4 {
+            rdata = f"{buf_get(resp, rdata_off)}.{buf_get(resp, rdata_off + 1)}.{buf_get(resp, rdata_off + 2)}.{buf_get(resp, rdata_off + 3)}"
+        } else if atype == 28 && rdlen == 16 {
+            let v6b = buf_new(48)
+            var g = 0
+            while g < 8 {
+                if g > 0 {
+                    let _ = buf_push(v6b, 58)
+                }
+                let _ = buf_push_hex_u8(v6b, buf_get(resp, rdata_off + g * 2))
+                let _ = buf_push_hex_u8(v6b, buf_get(resp, rdata_off + g * 2 + 1))
+                g = g + 1
+            }
+            rdata = buf_to_str(v6b, 0, buf_len(v6b))
+            let _ = buf_free(v6b)
+        } else if atype == 2 || atype == 5 || atype == 12 {
+            let tmp_p = arr_new(1)
+            let _ = arr_push(tmp_p, rdata_off)
+            rdata = dns_decode_name(resp, rdata_off, tmp_p)
+            let _ = arr_free(tmp_p)
+        } else if atype == 15 && rdlen >= 3 {
+            let pref = dns_read_u16_be(resp, rdata_off)
+            let tmp_p = arr_new(1)
+            let _ = arr_push(tmp_p, rdata_off + 2)
+            let exch = dns_decode_name(resp, rdata_off + 2, tmp_p)
+            let _ = arr_free(tmp_p)
+            rdata = f"{pref} {exch}"
+        } else if atype == 16 && rdlen >= 1 {
+            let tlen = buf_get(resp, rdata_off)
+            if 1 + tlen <= rdlen {
+                rdata = f"\"{buf_to_str(resp, rdata_off + 1, tlen)}\""
+            }
+        }
+        if short_mode == 1 {
+            let _ = stdout_write(f"{rdata}\n")
+        } else {
+            let _ = stdout_write(f"{aname.pad_right(24)} {f\"{ttl}\".pad_left(6)} IN {dns_type_name(atype).pad_right(6)} {rdata}\n")
+        }
+        ai = ai + 1
+    }
+    if short_mode == 0 {
+        let _ = stdout_write(f";; Query time: {elapsed} msec\n;; SERVER: {server}#{port}\n")
+    }
+    let _ = stdout_flush()
+    let _ = arr_free(next_p)
+    let _ = buf_free(resp)
+    return 0
+}
+
+fn mime_for_path(p: Str) -> Str {
+    let l = p.to_lower()
+    if l.ends_with(".html") == 1 || l.ends_with(".htm") == 1 {
+        return "text/html; charset=utf-8"
+    }
+    if l.ends_with(".css") == 1 {
+        return "text/css; charset=utf-8"
+    }
+    if l.ends_with(".js") == 1 || l.ends_with(".mjs") == 1 {
+        return "application/javascript; charset=utf-8"
+    }
+    if l.ends_with(".json") == 1 {
+        return "application/json; charset=utf-8"
+    }
+    if l.ends_with(".txt") == 1 || l.ends_with(".md") == 1 || l.ends_with(".tek") == 1 {
+        return "text/plain; charset=utf-8"
+    }
+    if l.ends_with(".svg") == 1 {
+        return "image/svg+xml"
+    }
+    if l.ends_with(".png") == 1 {
+        return "image/png"
+    }
+    if l.ends_with(".jpg") == 1 || l.ends_with(".jpeg") == 1 {
+        return "image/jpeg"
+    }
+    if l.ends_with(".webp") == 1 {
+        return "image/webp"
+    }
+    if l.ends_with(".ico") == 1 {
+        return "image/x-icon"
+    }
+    if l.ends_with(".woff2") == 1 {
+        return "font/woff2"
+    }
+    if l.ends_with(".woff") == 1 {
+        return "font/woff"
+    }
+    if l.ends_with(".xml") == 1 {
+        return "application/xml; charset=utf-8"
+    }
+    if l.ends_with(".wasm") == 1 {
+        return "application/wasm"
+    }
+    return "application/octet-stream"
+}
+
+fn html_escape_str(s: Str) -> Str {
+    let b = buf_from_str(s)
+    let n = buf_len(b)
+    let out = buf_new(n + 16)
+    var i = 0
+    while i < n {
+        let c = buf_get(b, i)
+        if c == 38 {
+            let _ = buf_push_str(out, "&amp;")
+        } else if c == 60 {
+            let _ = buf_push_str(out, "&lt;")
+        } else if c == 62 {
+            let _ = buf_push_str(out, "&gt;")
+        } else if c == 34 {
+            let _ = buf_push_str(out, "&quot;")
+        } else if c == 39 {
+            let _ = buf_push_str(out, "&#39;")
+        } else {
+            let _ = buf_push(out, c)
+        }
+        i = i + 1
+    }
+    let res = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    let _ = buf_free(b)
+    return res
+}
+
+fn serve_hex_nibble(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+fn url_decode_path(raw: Str) -> Str {
+    let b = buf_from_str(raw)
+    let n = buf_len(b)
+    let out = buf_new(n + 1)
+    var i = 0
+    while i < n {
+        let c = buf_get(b, i)
+        if c == 0 {
+            let _ = buf_free(out)
+            let _ = buf_free(b)
+            return "__BAD_NUL__"
+        }
+        if c == 37 && i + 2 < n {
+            let h1 = serve_hex_nibble(buf_get(b, i + 1))
+            let h2 = serve_hex_nibble(buf_get(b, i + 2))
+            if h1 >= 0 && h2 >= 0 {
+                let dec = h1 << 4 | h2
+                if dec == 0 {
+                    let _ = buf_free(out)
+                    let _ = buf_free(b)
+                    return "__BAD_NUL__"
+                }
+                let _ = buf_push(out, dec)
+                i = i + 3
+                continue
+            }
+        }
+        let _ = buf_push(out, c)
+        i = i + 1
+    }
+    let s = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    let _ = buf_free(b)
+    return s
+}
+
+fn serve_hex_digit(v: i64) -> i64 {
+    if v < 10 {
+        return 48 + v
+    }
+    return 87 + v
+}
+
+fn serve_ansi(code: Str) -> Str {
+    let b = buf_new(code.len() + 4)
+    let _ = buf_push(b, 27)
+    let _ = buf_push(b, 91)
+    let _ = buf_push_str(b, code)
+    let _ = buf_push(b, 109)
+    let s = buf_to_str(b, 0, buf_len(b))
+    let _ = buf_free(b)
+    return s
+}
+
+fn serve_escape_log(s: Str, is_json: i64) -> Str {
+    let b = buf_from_str(s)
+    let n = buf_len(b)
+    let out = buf_new(n + 8)
+    var i = 0
+    while i < n {
+        let c = buf_get(b, i)
+        if c == 34 {
+            let _ = buf_push_str(out, "\\\"")
+        } else if c == 92 {
+            let _ = buf_push_str(out, "\\\\")
+        } else if c == 10 {
+            let _ = buf_push_str(out, "\\n")
+        } else if c == 13 {
+            let _ = buf_push_str(out, "\\r")
+        } else if c == 9 {
+            let _ = buf_push_str(out, "\\t")
+        } else if c < 32 || c == 127 {
+            if is_json == 1 {
+                let _ = buf_push_str(out, "\\u00")
+            } else {
+                let _ = buf_push_str(out, "\\x")
+            }
+            let _ = buf_push(out, serve_hex_digit(c >> 4 & 15))
+            let _ = buf_push(out, serve_hex_digit(c & 15))
+        } else {
+            let _ = buf_push(out, c)
+        }
+        i = i + 1
+    }
+    let res = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    let _ = buf_free(b)
+    return res
+}
+
+fn serve_pad_left(s: Str, width: i64) -> Str {
+    if s.len() >= width {
+        return s
+    }
+    let b = buf_new(width)
+    var n = width - s.len()
+    while n > 0 {
+        let _ = buf_push(b, 32)
+        n = n - 1
+    }
+    let _ = buf_push_str(b, s)
+    let res = buf_to_str(b, 0, buf_len(b))
+    let _ = buf_free(b)
+    return res
+}
+
+fn serve_pad_right(s: Str, width: i64) -> Str {
+    if s.len() >= width {
+        return s
+    }
+    let b = buf_new(width)
+    let _ = buf_push_str(b, s)
+    var n = width - s.len()
+    while n > 0 {
+        let _ = buf_push(b, 32)
+        n = n - 1
+    }
+    let res = buf_to_str(b, 0, buf_len(b))
+    let _ = buf_free(b)
+    return res
+}
+
+fn serve_fmt_latency(us: i64) -> Str {
+    if us < 0 {
+        return "0us"
+    }
+    if us < 1000 {
+        return f"{us}us"
+    }
+    if us < 1000000 {
+        let ms = us / 1000
+        let tenths = us % 1000 / 100
+        return f"{ms}.{tenths}ms"
+    }
+    let sec = us / 1000000
+    let hun = us % 1000000 / 10000
+    return f"{sec}.{hun}s"
+}
+
+fn serve_fmt_bytes(n: i64) -> Str {
+    if n < 1024 {
+        return f"{n} B"
+    }
+    if n < 1048576 {
+        let kb = n / 1024
+        let tenths = n % 1024 * 10 / 1024
+        return f"{kb}.{tenths} KB"
+    }
+    let mb = n / 1048576
+    let tenths = n % 1048576 * 10 / 1048576
+    return f"{mb}.{tenths} MB"
+}
+
+fn serve_log_req(fmt: i64, use_color: i64, status: i64, method: Str, path: Str, bytes: i64, lat_us: i64, remote: Str) -> i64 {
+    let ts = time_utc_rfc3339()
+    var is_json = 0
+    if fmt == 2 {
+        is_json = 1
+    }
+    let esc_path = serve_escape_log(path, is_json)
+    let esc_method = serve_escape_log(method, is_json)
+    let esc_remote = serve_escape_log(remote, is_json)
+    var lvl = "info"
+    if status >= 500 {
+        lvl = "error"
+    } else if status >= 400 {
+        lvl = "warn"
+    }
+    let rst = serve_ansi("0")
+    let dim = serve_ansi("2")
+    let cyn = serve_ansi("36")
+    if fmt == 2 {
+        let jb = buf_new(192)
+        let _ = buf_push_str(jb, "{\"ts\":\"")
+        let _ = buf_push_str(jb, ts)
+        let _ = buf_push_str(jb, "\",\"level\":\"")
+        let _ = buf_push_str(jb, lvl)
+        let _ = buf_push_str(jb, "\",\"status\":")
+        let _ = buf_push_i64(jb, status)
+        let _ = buf_push_str(jb, ",\"method\":\"")
+        let _ = buf_push_str(jb, esc_method)
+        let _ = buf_push_str(jb, "\",\"path\":\"")
+        let _ = buf_push_str(jb, esc_path)
+        let _ = buf_push_str(jb, "\",\"bytes\":")
+        let _ = buf_push_i64(jb, bytes)
+        let _ = buf_push_str(jb, ",\"latency_us\":")
+        let _ = buf_push_i64(jb, lat_us)
+        let _ = buf_push_str(jb, ",\"remote\":\"")
+        let _ = buf_push_str(jb, esc_remote)
+        let _ = buf_push_str(jb, "\"}")
+        let js = buf_to_str(jb, 0, buf_len(jb))
+        let _ = buf_free(jb)
+        let _ = eprint_str(js)
+        return 0
+    }
+    if fmt == 1 {
+        if use_color == 1 {
+            var sc = serve_ansi("32")
+            if status >= 500 {
+                sc = serve_ansi("31")
+            } else if status >= 400 {
+                sc = serve_ansi("33")
+            } else if status >= 300 {
+                sc = serve_ansi("36")
+            }
+            let _ = eprint_str(f"{dim}ts{rst}={ts} {cyn}level{rst}={sc}{lvl}{rst} {cyn}status{rst}={sc}{status}{rst} {cyn}method{rst}={esc_method} {cyn}path{rst}=\"{esc_path}\" {cyn}bytes{rst}={bytes} {cyn}latency_us{rst}={lat_us} {cyn}remote{rst}={esc_remote}")
+        } else {
+            let _ = eprint_str(f"ts={ts} level={lvl} status={status} method={esc_method} path=\"{esc_path}\" bytes={bytes} latency_us={lat_us} remote={esc_remote}")
+        }
+        return 0
+    }
+    var hms = ts
+    if ts.len() >= 19 {
+        hms = ts.slice(11, 19)
+    }
+    let lat_s = serve_pad_left(serve_fmt_latency(lat_us), 8)
+    let sz_s = serve_pad_left(serve_fmt_bytes(bytes), 8)
+    let ip_s = serve_pad_right(esc_remote, 15)
+    let m_s = serve_pad_right(esc_method, 5)
+    if use_color == 1 {
+        var sbg = serve_ansi("97;42")
+        if status >= 500 {
+            sbg = serve_ansi("97;41")
+        } else if status >= 400 {
+            sbg = serve_ansi("30;43")
+        } else if status >= 300 {
+            sbg = serve_ansi("97;46")
+        }
+        var mc = serve_ansi("1;35")
+        if esc_method.eq("GET") == 1 {
+            mc = serve_ansi("1;34")
+        } else if esc_method.eq("HEAD") == 1 {
+            mc = serve_ansi("1;36")
+        }
+        let _ = eprint_str(f"{dim}{hms}{rst} {dim}|{rst}{sbg} {status} {rst}{dim}|{rst} {lat_s} {dim}|{rst} {sz_s} {dim}|{rst} {ip_s} {dim}|{rst} {mc}{m_s}{rst} {esc_path}")
+    } else {
+        let _ = eprint_str(f"{hms} | {status} | {lat_s} | {sz_s} | {ip_s} | {m_s} {esc_path}")
+    }
+    return 0
+}
+
+fn serve_send_simple(cfd: i64, status: Str, ctype: Str, body: Str) -> i64 {
+    let hdr = f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}"
+    let hb = buf_from_str(hdr)
+    let _ = net_write_buf(cfd, hb, 0, buf_len(hb))
+    let _ = buf_free(hb)
+    return 0
+}
+
+pub fn tek_serve(args: StrVec) -> i64 {
+    var host = "127.0.0.1"
+    var port = 8000
+    var max_reqs = 0
+    var root = "."
+    var quiet = 0
+    var fmt_str = ""
+    var color_str = ""
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if (a.eq("-l") == 1 || a.eq("--listen") == 1) && i + 1 < args.len() {
+            i = i + 1
+            host = args.get(i)
+        } else if (a.eq("-p") == 1 || a.eq("--port") == 1) && i + 1 < args.len() {
+            i = i + 1
+            port = args.get(i).to_i64(8000)
+        } else if (a.eq("-n") == 1 || a.eq("--requests") == 1) && i + 1 < args.len() {
+            i = i + 1
+            max_reqs = args.get(i).to_i64(0)
+        } else if a.eq("-q") == 1 || a.eq("--quiet") == 1 {
+            quiet = 1
+        } else if a.eq("--log-format") == 1 && i + 1 < args.len() {
+            i = i + 1
+            fmt_str = args.get(i)
+        } else if a.starts_with("--log-format=") == 1 {
+            fmt_str = a.slice(13, a.len())
+        } else if a.eq("--log-color") == 1 && i + 1 < args.len() {
+            i = i + 1
+            color_str = args.get(i)
+        } else if a.starts_with("--log-color=") == 1 {
+            color_str = a.slice(12, a.len())
+        } else if a.starts_with("-") == 0 {
+            root = a
+        }
+        i = i + 1
+    }
+    let is_tty = io_isatty(2)
+    if fmt_str.len() == 0 {
+        fmt_str = env_get("LOG_FORMAT")
+    }
+    var log_fmt = 1
+    if fmt_str.eq("pretty") == 1 {
+        log_fmt = 0
+    } else if fmt_str.eq("logfmt") == 1 {
+        log_fmt = 1
+    } else if fmt_str.eq("json") == 1 {
+        log_fmt = 2
+    } else if is_tty == 1 {
+        log_fmt = 0
+    }
+    if color_str.len() == 0 {
+        color_str = env_get("LOG_COLOR")
+    }
+    var use_color = 0
+    if color_str.eq("always") == 1 {
+        use_color = 1
+    } else if color_str.eq("never") == 1 {
+        use_color = 0
+    } else if is_tty == 1 && env_has("NO_COLOR") == 0 {
+        use_color = 1
+    }
+    let root_real = fs_realpath(root)
+    if root_real.len() == 0 {
+        let _ = eprint_str(f"serve: invalid root directory `{root}`")
+        return 1
+    }
+    let lfd = net_tcp_listen(host, port, 128)
+    if lfd < 0 {
+        let _ = eprint_str(f"serve: failed to bind {host}:{port}")
+        return 1
+    }
+    if max_reqs == 0 && quiet == 0 {
+        if log_fmt == 2 {
+            let ts = time_utc_rfc3339()
+            let esc_root = serve_escape_log(root, 1)
+            let jb = buf_new(160)
+            let _ = buf_push_str(jb, "{\"ts\":\"")
+            let _ = buf_push_str(jb, ts)
+            let _ = buf_push_str(jb, "\",\"level\":\"info\",\"msg\":\"tekbox serve listening\",\"addr\":\"http://")
+            let _ = buf_push_str(jb, host)
+            let _ = buf_push_str(jb, ":")
+            let _ = buf_push_i64(jb, port)
+            let _ = buf_push_str(jb, "\",\"root\":\"")
+            let _ = buf_push_str(jb, esc_root)
+            let _ = buf_push_str(jb, "\"}")
+            let js = buf_to_str(jb, 0, buf_len(jb))
+            let _ = buf_free(jb)
+            let _ = eprint_str(js)
+        } else if log_fmt == 1 {
+            let ts = time_utc_rfc3339()
+            let esc_root = serve_escape_log(root, 0)
+            let _ = eprint_str(f"ts={ts} level=info msg=\"tekbox serve listening\" addr=http://{host}:{port} root=\"{esc_root}\"")
+        } else if use_color == 1 {
+            let grn = serve_ansi("1;32")
+            let bcyn = serve_ansi("1;36")
+            let dim = serve_ansi("2")
+            let rst = serve_ansi("0")
+            let _ = eprint_str(f"{grn}tekbox serve{rst} listening on {bcyn}http://{host}:{port}{rst} {dim}({root}){rst}")
+        } else {
+            let _ = eprint_str(f"tekbox serve: listening on http://{host}:{port} ({root})")
+        }
+    }
+    var served = 0
+    let req_buf = buf_new(8192)
+    while sys_shutdown_requested() == 0 && (max_reqs == 0 || served < max_reqs) {
+        let cfd = net_tcp_accept(lfd, 0)
+        if cfd < 0 {
+            break
+        }
+        let t0 = time_mono_us()
+        let remote = net_peer_ip(cfd)
+        var log_status = 0
+        var log_bytes = 0
+        var log_method = "-"
+        var log_path = "/"
+        let _ = net_tcp_set_timeout(cfd, 5000)
+        let _ = buf_clear(req_buf)
+        let rn = net_read_buf(cfd, req_buf, 8192)
+        if rn > 0 {
+            let nl = buf_find_byte(req_buf, 10, 0)
+            var line_end = buf_len(req_buf)
+            if nl >= 0 {
+                line_end = nl
+            }
+            let req_line = buf_to_str(req_buf, 0, line_end).trim()
+            let parts = split_ws_fields(req_line)
+            if parts.len() >= 2 {
+                let method = parts.get(0)
+                var raw_target = parts.get(1)
+                log_method = method
+                log_path = raw_target
+                let qmark = raw_target.index_of("?")
+                if qmark >= 0 {
+                    raw_target = raw_target.slice(0, qmark)
+                }
+                let decoded = url_decode_path(raw_target)
+                if method.eq("GET") == 0 && method.eq("HEAD") == 0 {
+                    log_status = 405
+                    log_bytes = 19
+                    let _ = serve_send_simple(cfd, "405 Method Not Allowed", "text/plain", "Method Not Allowed\n")
+                } else if decoded.eq("__BAD_NUL__") == 1 {
+                    log_status = 400
+                    log_bytes = 12
+                    let _ = serve_send_simple(cfd, "400 Bad Request", "text/plain", "Bad Request\n")
+                } else if decoded.contains("..") == 1 {
+                    log_status = 403
+                    log_bytes = 10
+                    let _ = serve_send_simple(cfd, "403 Forbidden", "text/plain", "Forbidden\n")
+                } else {
+                    var rel = decoded
+                    while rel.starts_with("/") == 1 {
+                        rel = rel.slice(1, rel.len())
+                    }
+                    var cand = root_real
+                    if rel.len() > 0 {
+                        cand = path_join(root_real, rel)
+                    }
+                    if fs_stat_is_dir(cand) == 1 {
+                        let idx = path_join(cand, "index.html")
+                        if fs_stat_is_file(idx) == 1 {
+                            cand = idx
+                        }
+                    } else if fs_stat_is_file(cand) != 1 && rel.len() > 0 {
+                        let html_cand = f"{cand}.html"
+                        if fs_stat_is_file(html_cand) == 1 {
+                            cand = html_cand
+                        }
+                    }
+                    let real_cand = fs_realpath(cand)
+                    if real_cand.len() == 0 {
+                        log_status = 404
+                        let nf = path_join(root_real, "404.html")
+                        let nf_real = fs_realpath(nf)
+                        if nf_real.len() > 0 && (root_real.eq("/") == 1 || nf_real.starts_with(f"{root_real}/") == 1) && fs_stat_is_file(nf_real) == 1 {
+                            let nf_body = fs_read_str(nf_real)
+                            log_bytes = nf_body.len()
+                            let _ = serve_send_simple(cfd, "404 Not Found", "text/html; charset=utf-8", nf_body)
+                        } else {
+                            log_bytes = 10
+                            let _ = serve_send_simple(cfd, "404 Not Found", "text/plain", "Not Found\n")
+                        }
+                    } else if root_real.eq("/") == 0 && real_cand.eq(root_real) == 0 && real_cand.starts_with(f"{root_real}/") == 0 {
+                        log_status = 403
+                        log_bytes = 10
+                        let _ = serve_send_simple(cfd, "403 Forbidden", "text/plain", "Forbidden\n")
+                    } else if fs_stat_is_dir(real_cand) == 1 {
+                        let html = buf_new(1024)
+                        let esc_title = html_escape_str(decoded)
+                        let _ = buf_push_str(html, f"<!doctype html><html><head><title>Index of {esc_title}</title></head><body><h1>Index of {esc_title}</h1><ul>")
+                        for entry in fs_readdir(real_cand) {
+                            let esc_e = html_escape_str(entry)
+                            let _ = buf_push_str(html, f"<li><a href=\"{esc_e}\">{esc_e}</a></li>")
+                        }
+                        let _ = buf_push_str(html, "</ul></body></html>")
+                        let body = buf_to_str(html, 0, buf_len(html))
+                        let _ = buf_free(html)
+                        log_status = 200
+                        log_bytes = body.len()
+                        let _ = serve_send_simple(cfd, "200 OK", "text/html; charset=utf-8", body)
+                    } else if fs_stat_is_file(real_cand) == 0 {
+                        log_status = 403
+                        log_bytes = 10
+                        let _ = serve_send_simple(cfd, "403 Forbidden", "text/plain", "Forbidden\n")
+                    } else {
+                        let fdata = buf_read_file(real_cand)
+                        if fdata == 0 {
+                            log_status = 404
+                            log_bytes = 10
+                            let _ = serve_send_simple(cfd, "404 Not Found", "text/plain", "Not Found\n")
+                        } else {
+                            let flen = buf_len(fdata)
+                            let ct = mime_for_path(real_cand)
+                            log_status = 200
+                            log_bytes = flen
+                            let hdr = f"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {flen}\r\nConnection: close\r\n\r\n"
+                            let hb = buf_from_str(hdr)
+                            if method.eq("GET") == 1 && flen > 0 && flen <= 65536 {
+                                let _ = buf_push_buf(hb, fdata, 0, flen)
+                                let _ = net_write_buf(cfd, hb, 0, buf_len(hb))
+                            } else {
+                                let _ = net_write_buf(cfd, hb, 0, buf_len(hb))
+                                if method.eq("GET") == 1 && flen > 0 {
+                                    var woff = 0
+                                    while woff < flen {
+                                        var chunk = flen - woff
+                                        if chunk > 65536 {
+                                            chunk = 65536
+                                        }
+                                        let wn = net_write_buf(cfd, fdata, woff, chunk)
+                                        if wn <= 0 {
+                                            break
+                                        }
+                                        woff = woff + wn
+                                    }
+                                }
+                            }
+                            let _ = buf_free(hb)
+                            let _ = buf_free(fdata)
+                        }
+                    }
+                }
+            } else {
+                log_status = 400
+                log_bytes = 12
+                let _ = serve_send_simple(cfd, "400 Bad Request", "text/plain", "Bad Request\n")
+            }
+        }
+        let _ = net_close(cfd)
+        if quiet == 0 && log_status > 0 {
+            let lat_us = time_mono_us() - t0
+            let _ = serve_log_req(log_fmt, use_color, log_status, log_method, log_path, log_bytes, lat_us, remote)
+        }
+        served = served + 1
+    }
+    let _ = buf_free(req_buf)
+    let _ = net_close(lfd)
+    return 0
+}
+
+fn nc_relay_tcp(sock: i64) -> i64 {
+    let io_buf = buf_new(65536)
+    var stdin_open = 1
+    while true {
+        var fd0 = -1
+        if stdin_open == 1 {
+            fd0 = 0
+        }
+        let mask = net_poll2(fd0, sock, 500)
+        if mask < 0 {
+            break
+        }
+        if mask & 1 != 0 {
+            let _ = buf_clear(io_buf)
+            let n = net_read_buf(0, io_buf, 65536)
+            if n <= 0 {
+                stdin_open = 0
+                let _ = net_shutdown_write(sock)
+            } else {
+                if net_write_buf(sock, io_buf, 0, n) < 0 {
+                    break
+                }
+            }
+        }
+        if mask & 2 != 0 {
+            let _ = buf_clear(io_buf)
+            let n = net_read_buf(sock, io_buf, 65536)
+            if n <= 0 {
+                break
+            }
+            let _ = buf_write_stdout(io_buf)
+        }
+    }
+    let _ = buf_free(io_buf)
+    return 0
+}
+
+pub fn tek_nc(args: StrVec) -> i64 {
+    var listen = 0
+    var zero_io = 0
+    var udp_mode = 0
+    var verbose = 0
+    var timeout_ms = 5000
+    var host = ""
+    var port = 0
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-l") == 1 {
+            listen = 1
+        } else if a.eq("-z") == 1 {
+            zero_io = 1
+        } else if a.eq("-u") == 1 {
+            udp_mode = 1
+        } else if a.eq("-v") == 1 {
+            verbose = 1
+        } else if a.eq("-p") == 1 && i + 1 < args.len() {
+            i = i + 1
+            port = args.get(i).to_i64(0)
+        } else if a.eq("-w") == 1 && i + 1 < args.len() {
+            i = i + 1
+            timeout_ms = args.get(i).to_i64(5) * 1000
+        } else if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 108 {
+                    listen = 1
+                } else if c == 122 {
+                    zero_io = 1
+                } else if c == 117 {
+                    udp_mode = 1
+                } else if c == 118 {
+                    verbose = 1
+                }
+                k = k + 1
+            }
+        } else if host.len() == 0 && (listen == 0 || is_all_digits(a) == 0) {
+            host = a
+        } else if port == 0 {
+            port = a.to_i64(0)
+        }
+        i = i + 1
+    }
+    if listen == 1 {
+        if port <= 0 {
+            let _ = eprint_str("nc: missing listen port")
+            return 2
+        }
+        var bind_host = host
+        if bind_host.len() == 0 {
+            bind_host = "0.0.0.0"
+        }
+        if udp_mode == 1 {
+            let ufd = net_udp_bind(bind_host, port)
+            if ufd < 0 {
+                let _ = eprint_str(f"nc: failed to bind UDP {bind_host}:{port}")
+                return 1
+            }
+            let buf = buf_new(65536)
+            let n = net_udp_recv(ufd, buf, 65536, timeout_ms)
+            if n > 0 {
+                let _ = buf_write_stdout(buf)
+            }
+            let _ = buf_free(buf)
+            let _ = net_close(ufd)
+            return 0
+        }
+        let lfd = net_tcp_listen(bind_host, port, 16)
+        if lfd < 0 {
+            let _ = eprint_str(f"nc: failed to listen on {bind_host}:{port}")
+            return 1
+        }
+        let cfd = net_tcp_accept(lfd, 0)
+        let _ = net_close(lfd)
+        if cfd < 0 {
+            return 1
+        }
+        let _ = nc_relay_tcp(cfd)
+        let _ = net_close(cfd)
+        return 0
+    }
+    if host.len() == 0 || port <= 0 {
+        let _ = eprint_str("usage: nc [-l] [-z] [-u] [-v] [-w sec] [-p port] <host> <port>")
+        return 2
+    }
+    if udp_mode == 1 {
+        var ipv6 = 0
+        if host.contains(":") == 1 {
+            ipv6 = 1
+        }
+        let ufd = net_udp_socket(ipv6)
+        if ufd < 0 {
+            return 1
+        }
+        let inp = buf_read_file("-")
+        if inp != 0 && buf_len(inp) > 0 {
+            let _ = net_udp_send_to(ufd, host, port, inp, 0, buf_len(inp))
+        }
+        if inp != 0 {
+            let _ = buf_free(inp)
+        }
+        let resp = buf_new(65536)
+        let rn = net_udp_recv(ufd, resp, 65536, timeout_ms)
+        if rn > 0 {
+            let _ = buf_write_stdout(resp)
+        }
+        let _ = buf_free(resp)
+        let _ = net_close(ufd)
+        return 0
+    }
+    let fd = net_tcp_connect(host, port, timeout_ms)
+    if fd < 0 {
+        if verbose == 1 {
+            let _ = eprint_str(f"nc: connect to {host} port {port} (tcp) failed")
+        }
+        return 1
+    }
+    if zero_io == 1 {
+        if verbose == 1 {
+            let _ = eprint_str(f"Connection to {host} {port} port [tcp/*] succeeded!")
+        }
+        let _ = net_close(fd)
+        return 0
+    }
+    let _ = nc_relay_tcp(fd)
+    let _ = net_close(fd)
+    return 0
+}
+
+test "serve_url_decode_html_escape_and_mime" {
+    assert_str_eq(url_decode_path("/hello%20world.txt"), "/hello world.txt")
+    assert_str_eq(url_decode_path("/a%00b"), "__BAD_NUL__")
+    assert_str_eq(url_decode_path("/%2e%2e/secret"), "/../secret")
+    assert_str_eq(html_escape_str("<a&\"b\">"), "&lt;a&amp;&quot;b&quot;&gt;")
+    assert_str_eq(mime_for_path("index.html"), "text/html; charset=utf-8")
+    assert_str_eq(mime_for_path("data.json"), "application/json; charset=utf-8")
+    assert_str_eq(mime_for_path("app.wasm"), "application/wasm")
+}

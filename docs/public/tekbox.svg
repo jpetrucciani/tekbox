@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="obs-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5a6680"/>
+      <stop offset="55%" stop-color="#323a4c"/>
+      <stop offset="100%" stop-color="#222836"/>
+    </linearGradient>
+    <linearGradient id="obs-top-hi" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7383a1"/>
+      <stop offset="100%" stop-color="#3c465c"/>
+    </linearGradient>
+    <linearGradient id="obs-left" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3a4357"/>
+      <stop offset="100%" stop-color="#191e2a"/>
+    </linearGradient>
+    <linearGradient id="obs-right" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#282f3f"/>
+      <stop offset="100%" stop-color="#131722"/>
+    </linearGradient>
+    <linearGradient id="red-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff6b61"/>
+      <stop offset="55%" stop-color="#e02424"/>
+      <stop offset="100%" stop-color="#b91c1c"/>
+    </linearGradient>
+    <linearGradient id="red-right" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#bd1d1d"/>
+      <stop offset="100%" stop-color="#6b1010"/>
+    </linearGradient>
+    <linearGradient id="red-glow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff8c82"/>
+      <stop offset="50%" stop-color="#ef4444"/>
+      <stop offset="100%" stop-color="#a31b1b"/>
+    </linearGradient>
+  </defs>
+  <polygon points="128.00,18.00 143.24,26.80 128.00,35.60 112.76,26.80" fill="url(#obs-top)"/>
+  <polygon points="112.76,26.80 128.00,35.60 128.00,145.60 112.76,136.80" fill="url(#obs-left)"/>
+  <polygon points="128.00,35.60 143.24,26.80 143.24,136.80 128.00,145.60" fill="url(#obs-right)"/>
+  <line x1="112.76" y1="26.80" x2="128.00" y2="35.60" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.20"/>
+  <line x1="128.00" y1="35.60" x2="143.24" y2="26.80" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.14"/>
+  <line x1="128.00" y1="35.60" x2="128.00" y2="145.60" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.17"/>
+  <polygon points="143.24,119.20 208.02,156.60 192.78,165.40 128.00,128.00" fill="url(#obs-top)"/>
+  <polygon points="128.00,128.00 192.78,165.40 192.78,183.00 128.00,145.60" fill="url(#obs-left)"/>
+  <polygon points="192.78,165.40 208.02,156.60 208.02,174.20 192.78,183.00" fill="url(#obs-right)"/>
+  <line x1="128.00" y1="128.00" x2="192.78" y2="165.40" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.20"/>
+  <line x1="192.78" y1="165.40" x2="208.02" y2="156.60" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.14"/>
+  <polygon points="112.76,119.20 128.00,128.00 63.22,165.40 47.98,156.60" fill="url(#obs-top)"/>
+  <polygon points="47.98,156.60 63.22,165.40 63.22,183.00 47.98,174.20" fill="url(#obs-left)"/>
+  <polygon points="63.22,165.40 128.00,128.00 128.00,145.60 63.22,183.00" fill="url(#obs-right)"/>
+  <line x1="47.98" y1="156.60" x2="63.22" y2="165.40" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.20"/>
+  <line x1="63.22" y1="165.40" x2="128.00" y2="128.00" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.14"/>
+  <polygon points="143.24,26.80 208.02,64.20 192.78,73.00 128.00,35.60" fill="url(#obs-top)"/>
+  <polygon points="128.00,35.60 192.78,73.00 192.78,90.60 128.00,53.20" fill="url(#obs-left)"/>
+  <polygon points="192.78,73.00 208.02,64.20 208.02,81.80 192.78,90.60" fill="url(#obs-right)"/>
+  <line x1="128.00" y1="35.60" x2="192.78" y2="73.00" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.35"/>
+  <polygon points="112.76,26.80 128.00,35.60 63.22,73.00 47.98,64.20" fill="url(#obs-top)"/>
+  <polygon points="47.98,64.20 63.22,73.00 63.22,90.60 47.98,81.80" fill="url(#obs-left)"/>
+  <polygon points="63.22,73.00 128.00,35.60 128.00,53.20 63.22,90.60" fill="url(#obs-right)"/>
+  <line x1="63.22" y1="73.00" x2="128.00" y2="35.60" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.25"/>
+  <polygon points="47.98,64.20 63.22,73.00 47.98,81.80 32.74,73.00" fill="url(#obs-top)"/>
+  <polygon points="32.74,73.00 47.98,81.80 47.98,191.80 32.74,183.00" fill="url(#obs-left)"/>
+  <polygon points="47.98,81.80 63.22,73.00 63.22,183.00 47.98,191.80" fill="url(#obs-right)"/>
+  <line x1="32.74" y1="73.00" x2="47.98" y2="81.80" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.38"/>
+  <line x1="47.98" y1="81.80" x2="47.98" y2="191.80" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.32"/>
+  <polygon points="208.02,64.20 223.26,73.00 208.02,81.80 192.78,73.00" fill="url(#obs-top)"/>
+  <polygon points="192.78,73.00 208.02,81.80 208.02,191.80 192.78,183.00" fill="url(#obs-left)"/>
+  <polygon points="208.02,81.80 223.26,73.00 223.26,183.00 208.02,191.80" fill="url(#obs-right)"/>
+  <line x1="208.02" y1="81.80" x2="223.26" y2="73.00" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.24"/>
+  <line x1="208.02" y1="81.80" x2="208.02" y2="191.80" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.29"/>
+  <polygon points="128.00,73.00 175.63,100.50 128.00,128.00 80.37,100.50" fill="url(#red-glow)"/>
+  <polygon points="80.37,100.50 128.00,128.00 128.00,183.00 80.37,155.50" fill="url(#red-top)"/>
+  <polygon points="128.00,128.00 175.63,100.50 175.63,155.50 128.00,183.00" fill="url(#red-right)"/>
+  <line x1="80.37" y1="100.50" x2="128.00" y2="128.00" stroke="#ffd8d4" stroke-width="1.5" stroke-linecap="round" opacity="0.72"/>
+  <line x1="128.00" y1="128.00" x2="175.63" y2="100.50" stroke="#ffd8d4" stroke-width="1.5" stroke-linecap="round" opacity="0.52"/>
+  <line x1="128.00" y1="128.00" x2="128.00" y2="183.00" stroke="#ffd8d4" stroke-width="1.5" stroke-linecap="round" opacity="0.61"/>
+  <polygon points="63.22,165.40 128.00,202.80 112.76,211.60 47.98,174.20" fill="url(#obs-top)"/>
+  <polygon points="47.98,174.20 112.76,211.60 112.76,229.20 47.98,191.80" fill="url(#obs-left)"/>
+  <polygon points="112.76,211.60 128.00,202.80 128.00,220.40 112.76,229.20" fill="url(#obs-right)"/>
+  <line x1="47.98" y1="174.20" x2="112.76" y2="211.60" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.38"/>
+  <polygon points="192.78,165.40 208.02,174.20 143.24,211.60 128.00,202.80" fill="url(#obs-top)"/>
+  <polygon points="128.00,202.80 143.24,211.60 143.24,229.20 128.00,220.40" fill="url(#obs-left)"/>
+  <polygon points="143.24,211.60 208.02,174.20 208.02,191.80 143.24,229.20" fill="url(#obs-right)"/>
+  <line x1="143.24" y1="211.60" x2="208.02" y2="174.20" stroke="#cbd5e1" stroke-width="1.1" stroke-linecap="round" opacity="0.24"/>
+  <polygon points="63.22,73.00 128.00,110.40 192.78,73.00 208.02,81.80 128.00,128.00 47.98,81.80" fill="url(#obs-top-hi)"/>
+  <polygon points="47.98,81.80 128.00,128.00 128.00,238.00 112.76,229.20 112.76,136.80 47.98,99.40" fill="url(#obs-left)"/>
+  <polygon points="128.00,128.00 208.02,81.80 208.02,99.40 143.24,136.80 143.24,229.20 128.00,238.00" fill="url(#obs-right)"/>
+  <line x1="47.98" y1="81.80" x2="128.00" y2="128.00" stroke="#e2e8f0" stroke-width="1.5" stroke-linecap="round" opacity="0.62"/>
+  <line x1="128.00" y1="128.00" x2="208.02" y2="81.80" stroke="#e2e8f0" stroke-width="1.4" stroke-linecap="round" opacity="0.50"/>
+  <line x1="128.00" y1="128.00" x2="128.00" y2="238.00" stroke="#e2e8f0" stroke-width="1.5" stroke-linecap="round" opacity="0.55"/>
+  <line x1="128.00" y1="18.00" x2="32.74" y2="73.00" stroke="#cbd5e1" stroke-width="1.0" stroke-linecap="round" opacity="0.30"/>
+  <line x1="128.00" y1="18.00" x2="223.26" y2="73.00" stroke="#cbd5e1" stroke-width="1.0" stroke-linecap="round" opacity="0.26"/>
+</svg>

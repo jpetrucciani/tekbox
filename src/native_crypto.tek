@@ -1,0 +1,1455 @@
+//! Pure native `.tek` cryptographic hashes, checksums, and binary encodings
+//! compiled via zero-lock inline C11 `Buf` & `Arr` (`cksum`, `md5sum`, `sha1sum`,
+//! `b3sum`, `base64`, `base32`, `base58`).
+fn push_u32_le_hex(out: i64, w: i64) -> i64 {
+    let _ = buf_push_hex_u8(out, w & 255)
+    let _ = buf_push_hex_u8(out, ushr(w, 8) & 255)
+    let _ = buf_push_hex_u8(out, ushr(w, 16) & 255)
+    let _ = buf_push_hex_u8(out, ushr(w, 24) & 255)
+    return 0
+}
+
+fn push_u32_be_hex(out: i64, w: i64) -> i64 {
+    let _ = buf_push_hex_u8(out, ushr(w, 24) & 255)
+    let _ = buf_push_hex_u8(out, ushr(w, 16) & 255)
+    let _ = buf_push_hex_u8(out, ushr(w, 8) & 255)
+    let _ = buf_push_hex_u8(out, w & 255)
+    return 0
+}
+
+fn build_cksum_tables() -> i64 {
+    let tbl = arr_new(1024)
+    let _ = arr_resize(tbl, 1024)
+    let poly = 79764919
+    let mask32 = 4294967295
+    var i = 0
+    while i < 256 {
+        var c = i << 24 & mask32
+        var b = 0
+        while b < 8 {
+            if c & 2147483648 != 0 {
+                c = (c << 1 ^ poly) & mask32
+            } else {
+                c = c << 1 & mask32
+            }
+            b = b + 1
+        }
+        let _ = arr_set(tbl, i, c)
+        i = i + 1
+    }
+    var t = 1
+    while t < 4 {
+        var j = 0
+        while j < 256 {
+            let prev = arr_get(tbl, (t - 1) * 256 + j)
+            let top = ushr(prev, 24) & 255
+            let next = prev << 8 & mask32 ^ arr_get(tbl, top)
+            let _ = arr_set(tbl, t * 256 + j, next)
+            j = j + 1
+        }
+        t = t + 1
+    }
+    return tbl
+}
+
+fn cksum_buf(b: i64, tbl: i64) -> i64 {
+    let n = buf_len(b)
+    let mask32 = 4294967295
+    var crc = 0
+    var i = 0
+    let limit = n - 3
+    while i < limit {
+        let w = buf_read_u32_be(b, i)
+        let x = (crc ^ w) & mask32
+        crc = arr_get(tbl, 768 + (ushr(x, 24) & 255)) ^ arr_get(tbl, 512 + (ushr(x, 16) & 255)) ^ arr_get(tbl, 256 + (ushr(x, 8) & 255)) ^ arr_get(tbl, x & 255)
+        i = i + 4
+    }
+    while i < n {
+        let byte = buf_get(b, i)
+        let idx = (ushr(crc, 24) ^ byte) & 255
+        crc = crc << 8 & mask32 ^ arr_get(tbl, idx)
+        i = i + 1
+    }
+    var rem = n
+    while rem > 0 {
+        let idx = (ushr(crc, 24) ^ rem & 255) & 255
+        crc = crc << 8 & mask32 ^ arr_get(tbl, idx)
+        rem = ushr(rem, 8)
+    }
+    return (crc ^ mask32) & mask32
+}
+
+pub fn tek_cksum(args: StrVec) -> i64 {
+    let tbl = build_cksum_tables()
+    let out = buf_new(256)
+    var rc = 0
+    if args.len() == 0 {
+        let b = buf_read_file("-")
+        if b == 0 {
+            let _ = arr_free(tbl)
+            let _ = buf_free(out)
+            return 1
+        }
+        let c = cksum_buf(b, tbl)
+        let _ = buf_push_i64(out, c)
+        let _ = buf_push(out, 32)
+        let _ = buf_push_i64(out, buf_len(b))
+        let _ = buf_push(out, 10)
+        let _ = buf_free(b)
+    } else {
+        for f in args {
+            let b = buf_read_file(f)
+            if b == 0 {
+                let _ = eprint_str(f"cksum: {f}: No such file or directory")
+                rc = 1
+                continue
+            }
+            let c = cksum_buf(b, tbl)
+            let _ = buf_push_i64(out, c)
+            let _ = buf_push(out, 32)
+            let _ = buf_push_i64(out, buf_len(b))
+            if f.eq("-") == 0 {
+                let _ = buf_push(out, 32)
+                let _ = buf_push_str(out, f)
+            }
+            let _ = buf_push(out, 10)
+            let _ = buf_free(b)
+        }
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = arr_free(tbl)
+    return rc
+}
+
+fn build_md5_k() -> i64 {
+    let k = arr_new(64)
+    let _ = arr_push(k, 3614090360)
+    let _ = arr_push(k, 3905402710)
+    let _ = arr_push(k, 606105819)
+    let _ = arr_push(k, 3250441966)
+    let _ = arr_push(k, 4118548399)
+    let _ = arr_push(k, 1200080426)
+    let _ = arr_push(k, 2821735955)
+    let _ = arr_push(k, 4249261313)
+    let _ = arr_push(k, 1770035416)
+    let _ = arr_push(k, 2336552879)
+    let _ = arr_push(k, 4294925233)
+    let _ = arr_push(k, 2304563134)
+    let _ = arr_push(k, 1804603682)
+    let _ = arr_push(k, 4254626195)
+    let _ = arr_push(k, 2792965006)
+    let _ = arr_push(k, 1236535329)
+    let _ = arr_push(k, 4129170786)
+    let _ = arr_push(k, 3225465664)
+    let _ = arr_push(k, 643717713)
+    let _ = arr_push(k, 3921069994)
+    let _ = arr_push(k, 3593408605)
+    let _ = arr_push(k, 38016083)
+    let _ = arr_push(k, 3634488961)
+    let _ = arr_push(k, 3889429448)
+    let _ = arr_push(k, 568446438)
+    let _ = arr_push(k, 3275163606)
+    let _ = arr_push(k, 4107603335)
+    let _ = arr_push(k, 1163531501)
+    let _ = arr_push(k, 2850285829)
+    let _ = arr_push(k, 4243563512)
+    let _ = arr_push(k, 1735328473)
+    let _ = arr_push(k, 2368359562)
+    let _ = arr_push(k, 4294588738)
+    let _ = arr_push(k, 2272392833)
+    let _ = arr_push(k, 1839030562)
+    let _ = arr_push(k, 4259657740)
+    let _ = arr_push(k, 2763975236)
+    let _ = arr_push(k, 1272893353)
+    let _ = arr_push(k, 4139469664)
+    let _ = arr_push(k, 3200236656)
+    let _ = arr_push(k, 681279174)
+    let _ = arr_push(k, 3936430074)
+    let _ = arr_push(k, 3572445317)
+    let _ = arr_push(k, 76029189)
+    let _ = arr_push(k, 3654602809)
+    let _ = arr_push(k, 3873151461)
+    let _ = arr_push(k, 530742520)
+    let _ = arr_push(k, 3299628645)
+    let _ = arr_push(k, 4096336452)
+    let _ = arr_push(k, 1126891415)
+    let _ = arr_push(k, 2878612391)
+    let _ = arr_push(k, 4237533241)
+    let _ = arr_push(k, 1700485571)
+    let _ = arr_push(k, 2399980690)
+    let _ = arr_push(k, 4293915773)
+    let _ = arr_push(k, 2240044497)
+    let _ = arr_push(k, 1873313359)
+    let _ = arr_push(k, 4264355552)
+    let _ = arr_push(k, 2734768916)
+    let _ = arr_push(k, 1309151649)
+    let _ = arr_push(k, 4149444226)
+    let _ = arr_push(k, 3174756917)
+    let _ = arr_push(k, 718787259)
+    let _ = arr_push(k, 3951481745)
+    return k
+}
+
+fn build_md5_s() -> i64 {
+    let s = arr_new(64)
+    var i = 0
+    while i < 4 {
+        let _ = arr_push(s, 7)
+        let _ = arr_push(s, 12)
+        let _ = arr_push(s, 17)
+        let _ = arr_push(s, 22)
+        i = i + 1
+    }
+    i = 0
+    while i < 4 {
+        let _ = arr_push(s, 5)
+        let _ = arr_push(s, 9)
+        let _ = arr_push(s, 14)
+        let _ = arr_push(s, 20)
+        i = i + 1
+    }
+    i = 0
+    while i < 4 {
+        let _ = arr_push(s, 4)
+        let _ = arr_push(s, 11)
+        let _ = arr_push(s, 16)
+        let _ = arr_push(s, 23)
+        i = i + 1
+    }
+    i = 0
+    while i < 4 {
+        let _ = arr_push(s, 6)
+        let _ = arr_push(s, 10)
+        let _ = arr_push(s, 15)
+        let _ = arr_push(s, 21)
+        i = i + 1
+    }
+    return s
+}
+
+fn md5_hash_buf(b: i64, k_tbl: i64, s_tbl: i64, out_hex: i64) -> i64 {
+    let orig_len = buf_len(b)
+    let bit_len = orig_len * 8
+    let _ = buf_push(b, 128)
+    while buf_len(b) % 64 != 56 {
+        let _ = buf_push(b, 0)
+    }
+    let pad_off = buf_len(b)
+    let _ = buf_resize(b, pad_off + 8)
+    let _ = buf_write_u64_le(b, pad_off, bit_len)
+    let total = buf_len(b)
+    let m32 = 4294967295
+    var s0 = 1732584193
+    var s1 = 4023233417
+    var s2 = 2562383102
+    var s3 = 271733878
+    var off = 0
+    while off < total {
+        let m0 = buf_read_u32_le(b, off)
+        let m1 = buf_read_u32_le(b, off + 4)
+        let m2 = buf_read_u32_le(b, off + 8)
+        let m3 = buf_read_u32_le(b, off + 12)
+        let m4 = buf_read_u32_le(b, off + 16)
+        let m5 = buf_read_u32_le(b, off + 20)
+        let m6 = buf_read_u32_le(b, off + 24)
+        let m7 = buf_read_u32_le(b, off + 28)
+        let m8 = buf_read_u32_le(b, off + 32)
+        let m9 = buf_read_u32_le(b, off + 36)
+        let m10 = buf_read_u32_le(b, off + 40)
+        let m11 = buf_read_u32_le(b, off + 44)
+        let m12 = buf_read_u32_le(b, off + 48)
+        let m13 = buf_read_u32_le(b, off + 52)
+        let m14 = buf_read_u32_le(b, off + 56)
+        let m15 = buf_read_u32_le(b, off + 60)
+        var a = s0
+        var bb = s1
+        var c = s2
+        var d = s3
+        a = bb + rotl32(a + (bb & c | (bb ^ m32) & d) + m0 + 3614090360, 7) & m32
+        d = a + rotl32(d + (a & bb | (a ^ m32) & c) + m1 + 3905402710, 12) & m32
+        c = d + rotl32(c + (d & a | (d ^ m32) & bb) + m2 + 606105819, 17) & m32
+        bb = c + rotl32(bb + (c & d | (c ^ m32) & a) + m3 + 3250441966, 22) & m32
+        a = bb + rotl32(a + (bb & c | (bb ^ m32) & d) + m4 + 4118548399, 7) & m32
+        d = a + rotl32(d + (a & bb | (a ^ m32) & c) + m5 + 1200080426, 12) & m32
+        c = d + rotl32(c + (d & a | (d ^ m32) & bb) + m6 + 2821735955, 17) & m32
+        bb = c + rotl32(bb + (c & d | (c ^ m32) & a) + m7 + 4249261313, 22) & m32
+        a = bb + rotl32(a + (bb & c | (bb ^ m32) & d) + m8 + 1770035416, 7) & m32
+        d = a + rotl32(d + (a & bb | (a ^ m32) & c) + m9 + 2336552879, 12) & m32
+        c = d + rotl32(c + (d & a | (d ^ m32) & bb) + m10 + 4294925233, 17) & m32
+        bb = c + rotl32(bb + (c & d | (c ^ m32) & a) + m11 + 2304563134, 22) & m32
+        a = bb + rotl32(a + (bb & c | (bb ^ m32) & d) + m12 + 1804603682, 7) & m32
+        d = a + rotl32(d + (a & bb | (a ^ m32) & c) + m13 + 4254626195, 12) & m32
+        c = d + rotl32(c + (d & a | (d ^ m32) & bb) + m14 + 2792965006, 17) & m32
+        bb = c + rotl32(bb + (c & d | (c ^ m32) & a) + m15 + 1236535329, 22) & m32
+        a = bb + rotl32(a + (d & bb | (d ^ m32) & c) + m1 + 4129170786, 5) & m32
+        d = a + rotl32(d + (c & a | (c ^ m32) & bb) + m6 + 3225465664, 9) & m32
+        c = d + rotl32(c + (bb & d | (bb ^ m32) & a) + m11 + 643717713, 14) & m32
+        bb = c + rotl32(bb + (a & c | (a ^ m32) & d) + m0 + 3921069994, 20) & m32
+        a = bb + rotl32(a + (d & bb | (d ^ m32) & c) + m5 + 3593408605, 5) & m32
+        d = a + rotl32(d + (c & a | (c ^ m32) & bb) + m10 + 38016083, 9) & m32
+        c = d + rotl32(c + (bb & d | (bb ^ m32) & a) + m15 + 3634488961, 14) & m32
+        bb = c + rotl32(bb + (a & c | (a ^ m32) & d) + m4 + 3889429448, 20) & m32
+        a = bb + rotl32(a + (d & bb | (d ^ m32) & c) + m9 + 568446438, 5) & m32
+        d = a + rotl32(d + (c & a | (c ^ m32) & bb) + m14 + 3275163606, 9) & m32
+        c = d + rotl32(c + (bb & d | (bb ^ m32) & a) + m3 + 4107603335, 14) & m32
+        bb = c + rotl32(bb + (a & c | (a ^ m32) & d) + m8 + 1163531501, 20) & m32
+        a = bb + rotl32(a + (d & bb | (d ^ m32) & c) + m13 + 2850285829, 5) & m32
+        d = a + rotl32(d + (c & a | (c ^ m32) & bb) + m2 + 4243563512, 9) & m32
+        c = d + rotl32(c + (bb & d | (bb ^ m32) & a) + m7 + 1735328473, 14) & m32
+        bb = c + rotl32(bb + (a & c | (a ^ m32) & d) + m12 + 2368359562, 20) & m32
+        a = bb + rotl32(a + (bb ^ c ^ d) + m5 + 4294588738, 4) & m32
+        d = a + rotl32(d + (a ^ bb ^ c) + m8 + 2272392833, 11) & m32
+        c = d + rotl32(c + (d ^ a ^ bb) + m11 + 1839030562, 16) & m32
+        bb = c + rotl32(bb + (c ^ d ^ a) + m14 + 4259657740, 23) & m32
+        a = bb + rotl32(a + (bb ^ c ^ d) + m1 + 2763975236, 4) & m32
+        d = a + rotl32(d + (a ^ bb ^ c) + m4 + 1272893353, 11) & m32
+        c = d + rotl32(c + (d ^ a ^ bb) + m7 + 4139469664, 16) & m32
+        bb = c + rotl32(bb + (c ^ d ^ a) + m10 + 3200236656, 23) & m32
+        a = bb + rotl32(a + (bb ^ c ^ d) + m13 + 681279174, 4) & m32
+        d = a + rotl32(d + (a ^ bb ^ c) + m0 + 3936430074, 11) & m32
+        c = d + rotl32(c + (d ^ a ^ bb) + m3 + 3572445317, 16) & m32
+        bb = c + rotl32(bb + (c ^ d ^ a) + m6 + 76029189, 23) & m32
+        a = bb + rotl32(a + (bb ^ c ^ d) + m9 + 3654602809, 4) & m32
+        d = a + rotl32(d + (a ^ bb ^ c) + m12 + 3873151461, 11) & m32
+        c = d + rotl32(c + (d ^ a ^ bb) + m15 + 530742520, 16) & m32
+        bb = c + rotl32(bb + (c ^ d ^ a) + m2 + 3299628645, 23) & m32
+        a = bb + rotl32(a + (c ^ (bb | d ^ m32)) + m0 + 4096336452, 6) & m32
+        d = a + rotl32(d + (bb ^ (a | c ^ m32)) + m7 + 1126891415, 10) & m32
+        c = d + rotl32(c + (a ^ (d | bb ^ m32)) + m14 + 2878612391, 15) & m32
+        bb = c + rotl32(bb + (d ^ (c | a ^ m32)) + m5 + 4237533241, 21) & m32
+        a = bb + rotl32(a + (c ^ (bb | d ^ m32)) + m12 + 1700485571, 6) & m32
+        d = a + rotl32(d + (bb ^ (a | c ^ m32)) + m3 + 2399980690, 10) & m32
+        c = d + rotl32(c + (a ^ (d | bb ^ m32)) + m10 + 4293915773, 15) & m32
+        bb = c + rotl32(bb + (d ^ (c | a ^ m32)) + m1 + 2240044497, 21) & m32
+        a = bb + rotl32(a + (c ^ (bb | d ^ m32)) + m8 + 1873313359, 6) & m32
+        d = a + rotl32(d + (bb ^ (a | c ^ m32)) + m15 + 4264355552, 10) & m32
+        c = d + rotl32(c + (a ^ (d | bb ^ m32)) + m6 + 2734768916, 15) & m32
+        bb = c + rotl32(bb + (d ^ (c | a ^ m32)) + m13 + 1309151649, 21) & m32
+        a = bb + rotl32(a + (c ^ (bb | d ^ m32)) + m4 + 4149444226, 6) & m32
+        d = a + rotl32(d + (bb ^ (a | c ^ m32)) + m11 + 3174756917, 10) & m32
+        c = d + rotl32(c + (a ^ (d | bb ^ m32)) + m2 + 718787259, 15) & m32
+        bb = c + rotl32(bb + (d ^ (c | a ^ m32)) + m9 + 3951481745, 21) & m32
+        s0 = s0 + a & m32
+        s1 = s1 + bb & m32
+        s2 = s2 + c & m32
+        s3 = s3 + d & m32
+        off = off + 64
+    }
+    let _ = buf_resize(b, orig_len)
+    let _ = push_u32_le_hex(out_hex, s0)
+    let _ = push_u32_le_hex(out_hex, s1)
+    let _ = push_u32_le_hex(out_hex, s2)
+    let _ = push_u32_le_hex(out_hex, s3)
+    let _ = k_tbl
+    let _ = s_tbl
+    return 0
+}
+
+pub fn tek_md5sum(args: StrVec) -> i64 {
+    var check_mode = 0
+    var quiet = 0
+    let files = svec_new()
+    for a in args {
+        if a.eq("-c") == 1 || a.eq("--check") == 1 {
+            check_mode = 1
+        } else if a.eq("--quiet") == 1 || a.eq("--status") == 1 {
+            quiet = 1
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let out = buf_new(256)
+    var rc = 0
+    if check_mode == 1 {
+        for mf in files {
+            let lines = io_read_lines(mf)
+            for line in lines {
+                let t = line.trim()
+                if t.len() < 34 {
+                    continue
+                }
+                let expected = t.slice(0, 32).to_lower()
+                let fname = t.slice(32, t.len()).trim()
+                let b = buf_read_file(fname)
+                if b == 0 {
+                    let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    rc = 1
+                    continue
+                }
+                let _ = buf_clear(out)
+                let _ = md5_hash_buf(b, 0, 0, out)
+                let got = buf_to_str(out, 0, buf_len(out))
+                let _ = buf_free(b)
+                if got.eq(expected) == 1 {
+                    if quiet == 0 {
+                        let _ = stdout_write(f"{fname}: OK\n")
+                    }
+                } else {
+                    let _ = stdout_write(f"{fname}: FAILED\n")
+                    rc = 1
+                }
+            }
+        }
+        let _ = stdout_flush()
+        let _ = buf_free(out)
+        return rc
+    }
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"md5sum: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let _ = md5_hash_buf(b, 0, 0, out)
+        let _ = buf_push(out, 32)
+        let _ = buf_push(out, 32)
+        let _ = buf_push_str(out, f)
+        let _ = buf_push(out, 10)
+        let _ = buf_free(b)
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    return rc
+}
+
+fn sha1_hash_buf(b: i64, out_hex: i64) -> i64 {
+    let orig_len = buf_len(b)
+    let bit_len = orig_len * 8
+    let _ = buf_push(b, 128)
+    while buf_len(b) % 64 != 56 {
+        let _ = buf_push(b, 0)
+    }
+    let pad_off = buf_len(b)
+    let _ = buf_resize(b, pad_off + 8)
+    let _ = buf_write_u32_be(b, pad_off, ushr(bit_len, 32))
+    let _ = buf_write_u32_be(b, pad_off + 4, bit_len & 4294967295)
+    let total = buf_len(b)
+    let m32 = 4294967295
+    var h0 = 1732584193
+    var h1 = 4023233417
+    var h2 = 2562383102
+    var h3 = 271733878
+    var h4 = 3285377520
+    let w = arr_new(80)
+    let _ = arr_resize(w, 80)
+    var off = 0
+    while off < total {
+        var i = 0
+        while i < 16 {
+            let _ = arr_set(w, i, buf_read_u32_be(b, off + i * 4))
+            i = i + 1
+        }
+        while i < 80 {
+            let v = arr_get(w, i - 3) ^ arr_get(w, i - 8) ^ arr_get(w, i - 14) ^ arr_get(w, i - 16)
+            let _ = arr_set(w, i, rotl32(v, 1))
+            i = i + 1
+        }
+        var a = h0
+        var bb = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        i = 0
+        while i < 20 {
+            let f = bb & c | (bb ^ m32) & d
+            let tmp = rotl32(a, 5) + f + e + 1518500249 + arr_get(w, i) & m32
+            e = d
+            d = c
+            c = rotl32(bb, 30)
+            bb = a
+            a = tmp
+            i = i + 1
+        }
+        while i < 40 {
+            let f = bb ^ c ^ d
+            let tmp = rotl32(a, 5) + f + e + 1859775393 + arr_get(w, i) & m32
+            e = d
+            d = c
+            c = rotl32(bb, 30)
+            bb = a
+            a = tmp
+            i = i + 1
+        }
+        while i < 60 {
+            let f = bb & c | bb & d | c & d
+            let tmp = rotl32(a, 5) + f + e + 2400959708 + arr_get(w, i) & m32
+            e = d
+            d = c
+            c = rotl32(bb, 30)
+            bb = a
+            a = tmp
+            i = i + 1
+        }
+        while i < 80 {
+            let f = bb ^ c ^ d
+            let tmp = rotl32(a, 5) + f + e + 3395469782 + arr_get(w, i) & m32
+            e = d
+            d = c
+            c = rotl32(bb, 30)
+            bb = a
+            a = tmp
+            i = i + 1
+        }
+        h0 = h0 + a & m32
+        h1 = h1 + bb & m32
+        h2 = h2 + c & m32
+        h3 = h3 + d & m32
+        h4 = h4 + e & m32
+        off = off + 64
+    }
+    let _ = arr_free(w)
+    let _ = buf_resize(b, orig_len)
+    let _ = push_u32_be_hex(out_hex, h0)
+    let _ = push_u32_be_hex(out_hex, h1)
+    let _ = push_u32_be_hex(out_hex, h2)
+    let _ = push_u32_be_hex(out_hex, h3)
+    let _ = push_u32_be_hex(out_hex, h4)
+    return 0
+}
+
+pub fn tek_sha1sum(args: StrVec) -> i64 {
+    var check_mode = 0
+    var quiet = 0
+    let files = svec_new()
+    for a in args {
+        if a.eq("-c") == 1 || a.eq("--check") == 1 {
+            check_mode = 1
+        } else if a.eq("--quiet") == 1 || a.eq("--status") == 1 {
+            quiet = 1
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let out = buf_new(256)
+    var rc = 0
+    if check_mode == 1 {
+        for mf in files {
+            let lines = io_read_lines(mf)
+            for line in lines {
+                let t = line.trim()
+                if t.len() < 42 {
+                    continue
+                }
+                let expected = t.slice(0, 40).to_lower()
+                let fname = t.slice(40, t.len()).trim()
+                let b = buf_read_file(fname)
+                if b == 0 {
+                    let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    rc = 1
+                    continue
+                }
+                let _ = buf_clear(out)
+                let _ = sha1_hash_buf(b, out)
+                let got = buf_to_str(out, 0, buf_len(out))
+                let _ = buf_free(b)
+                if got.eq(expected) == 1 {
+                    if quiet == 0 {
+                        let _ = stdout_write(f"{fname}: OK\n")
+                    }
+                } else {
+                    let _ = stdout_write(f"{fname}: FAILED\n")
+                    rc = 1
+                }
+            }
+        }
+        let _ = stdout_flush()
+        let _ = buf_free(out)
+        return rc
+    }
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"sha1sum: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let _ = sha1_hash_buf(b, out)
+        let _ = buf_push(out, 32)
+        let _ = buf_push(out, 32)
+        let _ = buf_push_str(out, f)
+        let _ = buf_push(out, 10)
+        let _ = buf_free(b)
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    return rc
+}
+
+fn b3_g(st: i64, a: i64, b: i64, c: i64, d: i64, mx: i64, my: i64) -> i64 {
+    let m32 = 4294967295
+    var va = arr_get(st, a) + arr_get(st, b) + mx & m32
+    var vd = rotr32(arr_get(st, d) ^ va, 16)
+    var vc = arr_get(st, c) + vd & m32
+    var vb = rotr32(arr_get(st, b) ^ vc, 12)
+    va = va + vb + my & m32
+    vd = rotr32(vd ^ va, 8)
+    vc = vc + vd & m32
+    vb = rotr32(vb ^ vc, 7)
+    let _ = arr_set(st, a, va)
+    let _ = arr_set(st, b, vb)
+    let _ = arr_set(st, c, vc)
+    let _ = arr_set(st, d, vd)
+    return 0
+}
+
+fn b3_compress(cv: i64, cv_off: i64, msg: i64, counter: i64, block_len: i64, flags: i64, st: i64, m: i64, m2: i64) -> i64 {
+    let m32 = 4294967295
+    var i = 0
+    while i < 8 {
+        let _ = arr_set(st, i, arr_get(cv, cv_off + i))
+        i = i + 1
+    }
+    let _ = arr_set(st, 8, 1779033703)
+    let _ = arr_set(st, 9, 3144134277)
+    let _ = arr_set(st, 10, 1013904242)
+    let _ = arr_set(st, 11, 2773480762)
+    let _ = arr_set(st, 12, counter & m32)
+    let _ = arr_set(st, 13, ushr(counter, 32) & m32)
+    let _ = arr_set(st, 14, block_len & m32)
+    let _ = arr_set(st, 15, flags & m32)
+    i = 0
+    while i < 16 {
+        let _ = arr_set(m, i, arr_get(msg, i))
+        i = i + 1
+    }
+    var r = 0
+    while r < 7 {
+        let _ = b3_g(st, 0, 4, 8, 12, arr_get(m, 0), arr_get(m, 1))
+        let _ = b3_g(st, 1, 5, 9, 13, arr_get(m, 2), arr_get(m, 3))
+        let _ = b3_g(st, 2, 6, 10, 14, arr_get(m, 4), arr_get(m, 5))
+        let _ = b3_g(st, 3, 7, 11, 15, arr_get(m, 6), arr_get(m, 7))
+        let _ = b3_g(st, 0, 5, 10, 15, arr_get(m, 8), arr_get(m, 9))
+        let _ = b3_g(st, 1, 6, 11, 12, arr_get(m, 10), arr_get(m, 11))
+        let _ = b3_g(st, 2, 7, 8, 13, arr_get(m, 12), arr_get(m, 13))
+        let _ = b3_g(st, 3, 4, 9, 14, arr_get(m, 14), arr_get(m, 15))
+        if r < 6 {
+            let _ = arr_set(m2, 0, arr_get(m, 2))
+            let _ = arr_set(m2, 1, arr_get(m, 6))
+            let _ = arr_set(m2, 2, arr_get(m, 3))
+            let _ = arr_set(m2, 3, arr_get(m, 10))
+            let _ = arr_set(m2, 4, arr_get(m, 7))
+            let _ = arr_set(m2, 5, arr_get(m, 0))
+            let _ = arr_set(m2, 6, arr_get(m, 4))
+            let _ = arr_set(m2, 7, arr_get(m, 13))
+            let _ = arr_set(m2, 8, arr_get(m, 1))
+            let _ = arr_set(m2, 9, arr_get(m, 11))
+            let _ = arr_set(m2, 10, arr_get(m, 12))
+            let _ = arr_set(m2, 11, arr_get(m, 5))
+            let _ = arr_set(m2, 12, arr_get(m, 9))
+            let _ = arr_set(m2, 13, arr_get(m, 14))
+            let _ = arr_set(m2, 14, arr_get(m, 15))
+            let _ = arr_set(m2, 15, arr_get(m, 8))
+            var k = 0
+            while k < 16 {
+                let _ = arr_set(m, k, arr_get(m2, k))
+                k = k + 1
+            }
+        }
+        r = r + 1
+    }
+    i = 0
+    while i < 8 {
+        let s_lo = arr_get(st, i)
+        let s_hi = arr_get(st, i + 8)
+        let _ = arr_set(st, i, (s_lo ^ s_hi) & m32)
+        let _ = arr_set(st, i + 8, (s_hi ^ arr_get(cv, cv_off + i)) & m32)
+        i = i + 1
+    }
+    return 0
+}
+
+fn b3_load_iv(arr: i64, off: i64) -> i64 {
+    let _ = arr_set(arr, off + 0, 1779033703)
+    let _ = arr_set(arr, off + 1, 3144134277)
+    let _ = arr_set(arr, off + 2, 1013904242)
+    let _ = arr_set(arr, off + 3, 2773480762)
+    let _ = arr_set(arr, off + 4, 1359893119)
+    let _ = arr_set(arr, off + 5, 2600822924)
+    let _ = arr_set(arr, off + 6, 528734635)
+    let _ = arr_set(arr, off + 7, 1541459225)
+    return 0
+}
+
+fn b3_load_block_words(b: i64, off: i64, take: i64, msg: i64, scratch: i64) -> i64 {
+    if take == 64 {
+        var i = 0
+        while i < 16 {
+            let _ = arr_set(msg, i, buf_read_u32_le(b, off + i * 4))
+            i = i + 1
+        }
+        return 0
+    }
+    let _ = buf_fill(scratch, 0, 64, 0)
+    var i = 0
+    while i < take {
+        let _ = buf_set(scratch, i, buf_get(b, off + i))
+        i = i + 1
+    }
+    i = 0
+    while i < 16 {
+        let _ = arr_set(msg, i, buf_read_u32_le(scratch, i * 4))
+        i = i + 1
+    }
+    return 0
+}
+
+fn b3_hash_buf(b: i64, out_bytes: i64, out_hex: i64) -> i64 {
+    let n = buf_len(b)
+    let iv = arr_new(8)
+    let _ = arr_resize(iv, 8)
+    let _ = b3_load_iv(iv, 0)
+    let st = arr_new(16)
+    let _ = arr_resize(st, 16)
+    let msg = arr_new(16)
+    let _ = arr_resize(msg, 16)
+    let m = arr_new(16)
+    let _ = arr_resize(m, 16)
+    let m2 = arr_new(16)
+    let _ = arr_resize(m2, 16)
+    let cur_cv = arr_new(8)
+    let _ = arr_resize(cur_cv, 8)
+    let cv_stack = arr_new(512)
+    let _ = arr_resize(cv_stack, 512)
+    let scratch = buf_new(64)
+    let _ = buf_resize(scratch, 64)
+    var stack_len = 0
+    var root_cv = iv
+    var root_cv_off = 0
+    var root_msg = msg
+    var root_block_len = 0
+    var root_flags = 0
+    if n <= 1024 {
+        let _ = b3_load_iv(cur_cv, 0)
+        var off = 0
+        var blk = 0
+        while true {
+            var take = n - off
+            if take > 64 {
+                take = 64
+            }
+            let _ = b3_load_block_words(b, off, take, msg, scratch)
+            var fl = 0
+            if blk == 0 {
+                fl = fl | 1
+            }
+            if off + take >= n {
+                root_cv = cur_cv
+                root_cv_off = 0
+                root_msg = msg
+                root_block_len = take
+                root_flags = fl | 2 | 8
+                break
+            }
+            let _ = b3_compress(cur_cv, 0, msg, 0, take, fl, st, m, m2)
+            var k = 0
+            while k < 8 {
+                let _ = arr_set(cur_cv, k, arr_get(st, k))
+                k = k + 1
+            }
+            off = off + take
+            blk = blk + 1
+        }
+    } else {
+        var chunk_idx = 0
+        var pos = 0
+        while pos < n {
+            var chunk_len = n - pos
+            if chunk_len > 1024 {
+                chunk_len = 1024
+            }
+            let _ = b3_load_iv(cur_cv, 0)
+            var coff = 0
+            var blk = 0
+            while coff < chunk_len {
+                var take = chunk_len - coff
+                if take > 64 {
+                    take = 64
+                }
+                let _ = b3_load_block_words(b, pos + coff, take, msg, scratch)
+                var fl = 0
+                if blk == 0 {
+                    fl = fl | 1
+                }
+                if coff + take >= chunk_len {
+                    fl = fl | 2
+                }
+                let _ = b3_compress(cur_cv, 0, msg, chunk_idx, take, fl, st, m, m2)
+                var k = 0
+                while k < 8 {
+                    let _ = arr_set(cur_cv, k, arr_get(st, k))
+                    k = k + 1
+                }
+                coff = coff + take
+                blk = blk + 1
+            }
+            var k = 0
+            while k < 8 {
+                let _ = arr_set(cv_stack, stack_len * 8 + k, arr_get(cur_cv, k))
+                k = k + 1
+            }
+            stack_len = stack_len + 1
+            chunk_idx = chunk_idx + 1
+            pos = pos + chunk_len
+            var total_chunks = chunk_idx
+            while total_chunks & 1 == 0 && stack_len >= 2 {
+                if pos >= n && stack_len == 2 {
+                    break
+                }
+                let left_off = (stack_len - 2) * 8
+                let right_off = (stack_len - 1) * 8
+                var j = 0
+                while j < 8 {
+                    let _ = arr_set(msg, j, arr_get(cv_stack, left_off + j))
+                    let _ = arr_set(msg, 8 + j, arr_get(cv_stack, right_off + j))
+                    j = j + 1
+                }
+                let _ = b3_compress(iv, 0, msg, 0, 64, 4, st, m, m2)
+                j = 0
+                while j < 8 {
+                    let _ = arr_set(cv_stack, left_off + j, arr_get(st, j))
+                    j = j + 1
+                }
+                stack_len = stack_len - 1
+                total_chunks = ushr(total_chunks, 1)
+            }
+        }
+        while stack_len > 2 {
+            let left_off = (stack_len - 2) * 8
+            let right_off = (stack_len - 1) * 8
+            var j = 0
+            while j < 8 {
+                let _ = arr_set(msg, j, arr_get(cv_stack, left_off + j))
+                let _ = arr_set(msg, 8 + j, arr_get(cv_stack, right_off + j))
+                j = j + 1
+            }
+            let _ = b3_compress(iv, 0, msg, 0, 64, 4, st, m, m2)
+            j = 0
+            while j < 8 {
+                let _ = arr_set(cv_stack, left_off + j, arr_get(st, j))
+                j = j + 1
+            }
+            stack_len = stack_len - 1
+        }
+        var j = 0
+        while j < 8 {
+            let _ = arr_set(msg, j, arr_get(cv_stack, j))
+            let _ = arr_set(msg, 8 + j, arr_get(cv_stack, 8 + j))
+            j = j + 1
+        }
+        root_cv = iv
+        root_cv_off = 0
+        root_msg = msg
+        root_block_len = 64
+        root_flags = 4 | 8
+    }
+    var emitted = 0
+    var out_ctr = 0
+    while emitted < out_bytes {
+        let _ = b3_compress(root_cv, root_cv_off, root_msg, out_ctr, root_block_len, root_flags, st, m, m2)
+        var wi = 0
+        while wi < 16 && emitted < out_bytes {
+            let w = arr_get(st, wi)
+            var bi = 0
+            while bi < 4 && emitted < out_bytes {
+                let _ = buf_push_hex_u8(out_hex, ushr(w, bi * 8) & 255)
+                emitted = emitted + 1
+                bi = bi + 1
+            }
+            wi = wi + 1
+        }
+        out_ctr = out_ctr + 1
+    }
+    let _ = arr_free(iv)
+    let _ = arr_free(st)
+    let _ = arr_free(msg)
+    let _ = arr_free(m)
+    let _ = arr_free(m2)
+    let _ = arr_free(cur_cv)
+    let _ = arr_free(cv_stack)
+    let _ = buf_free(scratch)
+    return 0
+}
+
+pub fn tek_b3sum(args: StrVec) -> i64 {
+    var check_mode = 0
+    var out_len = 32
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-c") == 1 || a.eq("--check") == 1 {
+            check_mode = 1
+        } else if (a.eq("-l") == 1 || a.eq("--length") == 1) && i + 1 < args.len() {
+            i = i + 1
+            out_len = args.get(i).to_i64(32)
+            if out_len < 1 {
+                out_len = 32
+            }
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let out = buf_new(256)
+    var rc = 0
+    if check_mode == 1 {
+        for mf in files {
+            let lines = io_read_lines(mf)
+            for line in lines {
+                let t = line.trim()
+                let sp = t.index_of(" ")
+                if sp <= 0 {
+                    continue
+                }
+                let expected = t.slice(0, sp).to_lower()
+                let fname = t.slice(sp, t.len()).trim()
+                let b = buf_read_file(fname)
+                if b == 0 {
+                    let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    rc = 1
+                    continue
+                }
+                let _ = buf_clear(out)
+                let _ = b3_hash_buf(b, expected.len() / 2, out)
+                let got = buf_to_str(out, 0, buf_len(out))
+                let _ = buf_free(b)
+                if got.eq(expected) == 1 {
+                    let _ = stdout_write(f"{fname}: OK\n")
+                } else {
+                    let _ = stdout_write(f"{fname}: FAILED\n")
+                    rc = 1
+                }
+            }
+        }
+        let _ = stdout_flush()
+        let _ = buf_free(out)
+        return rc
+    }
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"b3sum: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let _ = b3_hash_buf(b, out_len, out)
+        let _ = buf_push(out, 32)
+        let _ = buf_push(out, 32)
+        let _ = buf_push_str(out, f)
+        let _ = buf_push(out, 10)
+        let _ = buf_free(b)
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    return rc
+}
+
+pub fn tek_base64(args: StrVec) -> i64 {
+    var decode = 0
+    var wrap = 76
+    var path = "-"
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-d") == 1 || a.eq("--decode") == 1 {
+            decode = 1
+        } else if (a.eq("-w") == 1 || a.eq("--wrap") == 1) && i + 1 < args.len() {
+            i = i + 1
+            wrap = args.get(i).to_i64(76)
+        } else if a.starts_with("-w") == 1 {
+            wrap = a.slice(2, a.len()).to_i64(76)
+        } else if a.eq("-i") == 1 || a.eq("--ignore-garbage") == 1 {
+            let _ = 0
+        } else {
+            path = a
+        }
+        i = i + 1
+    }
+    let inp = buf_read_file(path)
+    if inp == 0 {
+        let _ = eprint_str(f"base64: {path}: No such file or directory")
+        return 1
+    }
+    let n = buf_len(inp)
+    if decode == 1 {
+        let lut = arr_new(256)
+        let _ = arr_resize(lut, 256)
+        var k = 0
+        while k < 256 {
+            let _ = arr_set(lut, k, -1)
+            k = k + 1
+        }
+        k = 0
+        while k < 26 {
+            let _ = arr_set(lut, 65 + k, k)
+            let _ = arr_set(lut, 97 + k, 26 + k)
+            k = k + 1
+        }
+        k = 0
+        while k < 10 {
+            let _ = arr_set(lut, 48 + k, 52 + k)
+            k = k + 1
+        }
+        let _ = arr_set(lut, 43, 62)
+        let _ = arr_set(lut, 45, 62)
+        let _ = arr_set(lut, 47, 63)
+        let _ = arr_set(lut, 95, 63)
+        let out = buf_new(n * 3 / 4 + 16)
+        let _ = buf_resize(out, n * 3 / 4 + 16)
+        var acc = 0
+        var bits = 0
+        var p = 0
+        var o = 0
+        while p + 4 <= n {
+            if bits == 0 {
+                let w = buf_read_u32_le(inp, p)
+                let v0 = arr_get(lut, w & 255)
+                let v1 = arr_get(lut, ushr(w, 8) & 255)
+                let v2 = arr_get(lut, ushr(w, 16) & 255)
+                let v3 = arr_get(lut, ushr(w, 24) & 255)
+                if v0 | v1 | v2 | v3 >= 0 {
+                    let b0 = v0 << 2 | ushr(v1, 4)
+                    let b1 = (v1 & 15) << 4 | ushr(v2, 2)
+                    let b2 = (v2 & 3) << 6 | v3
+                    let _ = buf_write_u32_le(out, o, b0 | b1 << 8 | b2 << 16)
+                    o = o + 3
+                    p = p + 4
+                    continue
+                }
+            }
+            let v = arr_get(lut, buf_get(inp, p))
+            if v >= 0 {
+                acc = acc << 6 | v
+                bits = bits + 6
+                if bits >= 8 {
+                    bits = bits - 8
+                    let _ = buf_set(out, o, ushr(acc, bits) & 255)
+                    o = o + 1
+                }
+            }
+            p = p + 1
+        }
+        while p < n {
+            let v = arr_get(lut, buf_get(inp, p))
+            if v >= 0 {
+                acc = acc << 6 | v
+                bits = bits + 6
+                if bits >= 8 {
+                    bits = bits - 8
+                    let _ = buf_set(out, o, ushr(acc, bits) & 255)
+                    o = o + 1
+                }
+            }
+            p = p + 1
+        }
+        let _ = buf_resize(out, o)
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = arr_free(lut)
+        let _ = buf_free(inp)
+        return 0
+    }
+    let alpha = buf_from_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    let pair_lut = arr_new(4096)
+    let _ = arr_resize(pair_lut, 4096)
+    var a1 = 0
+    while a1 < 64 {
+        let ch1 = buf_get(alpha, a1)
+        var a2 = 0
+        while a2 < 64 {
+            let _ = arr_set(pair_lut, a1 << 6 | a2, ch1 | buf_get(alpha, a2) << 8)
+            a2 = a2 + 1
+        }
+        a1 = a1 + 1
+    }
+    let out = buf_new(262144)
+    var p = 0
+    var col = 0
+    if wrap == 76 {
+        let _ = buf_resize(out, 262144)
+        var o = 0
+        while p + 58 <= n {
+            var g = 0
+            while g < 19 {
+                let w = buf_read_u32_be(inp, p)
+                let lo16 = arr_get(pair_lut, ushr(w, 20) & 4095)
+                let hi16 = arr_get(pair_lut, ushr(w, 8) & 4095)
+                let _ = buf_write_u32_le(out, o, lo16 | hi16 << 16)
+                p = p + 3
+                o = o + 4
+                g = g + 1
+            }
+            let _ = buf_set(out, o, 10)
+            o = o + 1
+            if o >= 245760 {
+                let _ = buf_resize(out, o)
+                let _ = buf_write_stdout(out)
+                let _ = buf_resize(out, 262144)
+                o = 0
+            }
+        }
+        let _ = buf_resize(out, o)
+    } else if wrap == 0 {
+        let _ = buf_resize(out, 262144)
+        var o = 0
+        while p + 4 <= n {
+            let w = buf_read_u32_be(inp, p)
+            let lo16 = arr_get(pair_lut, ushr(w, 20) & 4095)
+            let hi16 = arr_get(pair_lut, ushr(w, 8) & 4095)
+            let _ = buf_write_u32_le(out, o, lo16 | hi16 << 16)
+            p = p + 3
+            o = o + 4
+            if o >= 245760 {
+                let _ = buf_resize(out, o)
+                let _ = buf_write_stdout(out)
+                let _ = buf_resize(out, 262144)
+                o = 0
+            }
+        }
+        let _ = buf_resize(out, o)
+    }
+    while p < n {
+        let b0 = buf_get(inp, p)
+        var b1 = 0
+        var b2 = 0
+        var rem = n - p
+        if rem > 1 {
+            b1 = buf_get(inp, p + 1)
+        }
+        if rem > 2 {
+            b2 = buf_get(inp, p + 2)
+        }
+        let triple = b0 << 16 | b1 << 8 | b2
+        let c0 = buf_get(alpha, ushr(triple, 18) & 63)
+        let c1 = buf_get(alpha, ushr(triple, 12) & 63)
+        var c2 = 61
+        var c3 = 61
+        if rem > 1 {
+            c2 = buf_get(alpha, ushr(triple, 6) & 63)
+        }
+        if rem > 2 {
+            c3 = buf_get(alpha, triple & 63)
+        }
+        if wrap > 0 {
+            let _ = buf_push(out, c0)
+            col = col + 1
+            if col == wrap {
+                let _ = buf_push(out, 10)
+                col = 0
+            }
+            let _ = buf_push(out, c1)
+            col = col + 1
+            if col == wrap {
+                let _ = buf_push(out, 10)
+                col = 0
+            }
+            let _ = buf_push(out, c2)
+            col = col + 1
+            if col == wrap {
+                let _ = buf_push(out, 10)
+                col = 0
+            }
+            let _ = buf_push(out, c3)
+            col = col + 1
+            if col == wrap {
+                let _ = buf_push(out, 10)
+                col = 0
+            }
+        } else {
+            let _ = buf_push(out, c0)
+            let _ = buf_push(out, c1)
+            let _ = buf_push(out, c2)
+            let _ = buf_push(out, c3)
+        }
+        p = p + 3
+        if buf_len(out) >= 245760 {
+            let _ = buf_write_stdout(out)
+            let _ = buf_clear(out)
+        }
+    }
+    if wrap == 0 && n > 0 || col > 0 {
+        let _ = buf_push(out, 10)
+    }
+    if buf_len(out) > 0 {
+        let _ = buf_write_stdout(out)
+    }
+    let _ = arr_free(pair_lut)
+    let _ = buf_free(out)
+    let _ = buf_free(alpha)
+    let _ = buf_free(inp)
+    return 0
+}
+
+pub fn tek_base32(args: StrVec) -> i64 {
+    var decode = 0
+    var wrap = 76
+    var path = "-"
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-d") == 1 || a.eq("--decode") == 1 {
+            decode = 1
+        } else if (a.eq("-w") == 1 || a.eq("--wrap") == 1) && i + 1 < args.len() {
+            i = i + 1
+            wrap = args.get(i).to_i64(76)
+        } else {
+            path = a
+        }
+        i = i + 1
+    }
+    let inp = buf_read_file(path)
+    if inp == 0 {
+        let _ = eprint_str(f"base32: {path}: No such file or directory")
+        return 1
+    }
+    let n = buf_len(inp)
+    if decode == 1 {
+        let lut = arr_new(256)
+        let _ = arr_resize(lut, 256)
+        var k = 0
+        while k < 256 {
+            let _ = arr_set(lut, k, -1)
+            k = k + 1
+        }
+        k = 0
+        while k < 26 {
+            let _ = arr_set(lut, 65 + k, k)
+            let _ = arr_set(lut, 97 + k, k)
+            k = k + 1
+        }
+        k = 0
+        while k < 6 {
+            let _ = arr_set(lut, 50 + k, 26 + k)
+            k = k + 1
+        }
+        let out = buf_new(n * 5 / 8 + 16)
+        var acc = 0
+        var bits = 0
+        var p = 0
+        while p < n {
+            let v = arr_get(lut, buf_get(inp, p))
+            if v >= 0 {
+                acc = acc << 5 | v
+                bits = bits + 5
+                if bits >= 8 {
+                    bits = bits - 8
+                    let _ = buf_push(out, ushr(acc, bits) & 255)
+                }
+            }
+            p = p + 1
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = arr_free(lut)
+        let _ = buf_free(inp)
+        return 0
+    }
+    let alpha = buf_from_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+    let out = buf_new((n + 4) / 5 * 8 + 64)
+    var p = 0
+    var col = 0
+    while p < n {
+        let rem = n - p
+        let b0 = buf_get(inp, p)
+        var b1 = 0
+        var b2 = 0
+        var b3 = 0
+        var b4 = 0
+        if rem > 1 {
+            b1 = buf_get(inp, p + 1)
+        }
+        if rem > 2 {
+            b2 = buf_get(inp, p + 2)
+        }
+        if rem > 3 {
+            b3 = buf_get(inp, p + 3)
+        }
+        if rem > 4 {
+            b4 = buf_get(inp, p + 4)
+        }
+        let g = arr_new(8)
+        let _ = arr_push(g, buf_get(alpha, ushr(b0, 3) & 31))
+        let _ = arr_push(g, buf_get(alpha, (b0 & 7) << 2 | ushr(b1, 6) & 3))
+        if rem > 1 {
+            let _ = arr_push(g, buf_get(alpha, ushr(b1, 1) & 31))
+            let _ = arr_push(g, buf_get(alpha, (b1 & 1) << 4 | ushr(b2, 4) & 15))
+        } else {
+            let _ = arr_push(g, 61)
+            let _ = arr_push(g, 61)
+        }
+        if rem > 2 {
+            let _ = arr_push(g, buf_get(alpha, (b2 & 15) << 1 | ushr(b3, 7) & 1))
+        } else {
+            let _ = arr_push(g, 61)
+        }
+        if rem > 3 {
+            let _ = arr_push(g, buf_get(alpha, ushr(b3, 2) & 31))
+            let _ = arr_push(g, buf_get(alpha, (b3 & 3) << 3 | ushr(b4, 5) & 7))
+        } else {
+            let _ = arr_push(g, 61)
+            let _ = arr_push(g, 61)
+        }
+        if rem > 4 {
+            let _ = arr_push(g, buf_get(alpha, b4 & 31))
+        } else {
+            let _ = arr_push(g, 61)
+        }
+        var j = 0
+        while j < 8 {
+            let _ = buf_push(out, arr_get(g, j))
+            col = col + 1
+            if wrap > 0 && col == wrap {
+                let _ = buf_push(out, 10)
+                col = 0
+            }
+            j = j + 1
+        }
+        let _ = arr_free(g)
+        p = p + 5
+    }
+    if wrap == 0 || col > 0 {
+        let _ = buf_push(out, 10)
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = buf_free(alpha)
+    let _ = buf_free(inp)
+    return 0
+}
+
+pub fn tek_base58(args: StrVec) -> i64 {
+    var decode = 0
+    var path = "-"
+    for a in args {
+        if a.eq("-d") == 1 || a.eq("--decode") == 1 {
+            decode = 1
+        } else {
+            path = a
+        }
+    }
+    let inp = buf_read_file(path)
+    if inp == 0 {
+        let _ = eprint_str(f"base58: {path}: No such file or directory")
+        return 1
+    }
+    let alpha = buf_from_str("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+    let n = buf_len(inp)
+    if decode == 1 {
+        let lut = arr_new(256)
+        let _ = arr_resize(lut, 256)
+        var k = 0
+        while k < 256 {
+            let _ = arr_set(lut, k, -1)
+            k = k + 1
+        }
+        k = 0
+        while k < 58 {
+            let _ = arr_set(lut, buf_get(alpha, k), k)
+            k = k + 1
+        }
+        var zeros = 0
+        var p = 0
+        while p < n && buf_get(inp, p) == 49 {
+            zeros = zeros + 1
+            p = p + 1
+        }
+        let acc = arr_new(n)
+        while p < n {
+            let b = buf_get(inp, p)
+            if b == 10 || b == 13 || b == 32 || b == 9 {
+                p = p + 1
+                continue
+            }
+            let d = arr_get(lut, b)
+            if d < 0 {
+                let _ = eprint_str("base58: invalid input character")
+                let _ = arr_free(acc)
+                let _ = arr_free(lut)
+                let _ = buf_free(alpha)
+                let _ = buf_free(inp)
+                return 1
+            }
+            var carry = d
+            var j = 0
+            while j < arr_len(acc) {
+                carry = carry + arr_get(acc, j) * 58
+                let _ = arr_set(acc, j, carry & 255)
+                carry = ushr(carry, 8)
+                j = j + 1
+            }
+            while carry > 0 {
+                let _ = arr_push(acc, carry & 255)
+                carry = ushr(carry, 8)
+            }
+            p = p + 1
+        }
+        let out = buf_new(zeros + arr_len(acc) + 4)
+        var z = 0
+        while z < zeros {
+            let _ = buf_push(out, 0)
+            z = z + 1
+        }
+        var j = arr_len(acc) - 1
+        while j >= 0 {
+            let _ = buf_push(out, arr_get(acc, j))
+            j = j - 1
+        }
+        let _ = buf_write_stdout(out)
+        let _ = buf_free(out)
+        let _ = arr_free(acc)
+        let _ = arr_free(lut)
+        let _ = buf_free(alpha)
+        let _ = buf_free(inp)
+        return 0
+    }
+    var zeros = 0
+    while zeros < n && buf_get(inp, zeros) == 0 {
+        zeros = zeros + 1
+    }
+    let digits = arr_new(n * 138 / 100 + 8)
+    var p = zeros
+    while p < n {
+        var carry = buf_get(inp, p)
+        var j = 0
+        while j < arr_len(digits) {
+            carry = carry + arr_get(digits, j) * 256
+            let _ = arr_set(digits, j, carry % 58)
+            carry = carry / 58
+            j = j + 1
+        }
+        while carry > 0 {
+            let _ = arr_push(digits, carry % 58)
+            carry = carry / 58
+        }
+        p = p + 1
+    }
+    let out = buf_new(zeros + arr_len(digits) + 2)
+    var z = 0
+    while z < zeros {
+        let _ = buf_push(out, 49)
+        z = z + 1
+    }
+    var j = arr_len(digits) - 1
+    while j >= 0 {
+        let _ = buf_push(out, buf_get(alpha, arr_get(digits, j)))
+        j = j - 1
+    }
+    let _ = buf_push(out, 10)
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = arr_free(digits)
+    let _ = buf_free(alpha)
+    let _ = buf_free(inp)
+    return 0
+}

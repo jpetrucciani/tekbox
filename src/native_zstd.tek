@@ -1,0 +1,1819 @@
+//! Pure native Tektite RFC 8878 Zstandard (`zstd`, `unzstd`, `zstdcat`) codec.
+//! Full RFC 8878 decompressor (Raw, RLE, Huffman 1/4-stream, Treeless, Predefined/RLE/Dynamic/Repeat FSE,
+//! repeat-offset history, skippable & multi-frame streams, XXH64 checksum verification) +
+//! high-speed RFC 8878 compressor (64-bit 2-way LZ77 + Predefined FSE sequences + XXH64 checksum).
+fn zstd_rotl64(x: i64, r: i64) -> i64 {
+    return x << r | ushr(x, 64 - r)
+}
+
+fn zstd_xxh64(b: i64, off: i64, len: i64) -> i64 {
+    let p1 = 2654435761 << 32 | 2246822535
+    let p2 = 3266489917 << 32 | 668265295
+    let p3 = 374761393 << 32 | 2654435833
+    let p4 = 2246822519 << 32 | 3266489955
+    let p5 = 668265263 << 32 | 374761413
+    var h64 = 0
+    var p = off
+    let end = off + len
+    if len >= 32 {
+        let lim = end - 32
+        var v1 = p1 + p2
+        var v2 = p2
+        var v3 = 0
+        var v4 = 0 - p1
+        while p <= lim {
+            v1 = zstd_rotl64(v1 + buf_read_u64_le(b, p) * p2, 31) * p1
+            v2 = zstd_rotl64(v2 + buf_read_u64_le(b, p + 8) * p2, 31) * p1
+            v3 = zstd_rotl64(v3 + buf_read_u64_le(b, p + 16) * p2, 31) * p1
+            v4 = zstd_rotl64(v4 + buf_read_u64_le(b, p + 24) * p2, 31) * p1
+            p = p + 32
+        }
+        h64 = zstd_rotl64(v1, 1) + zstd_rotl64(v2, 7) + zstd_rotl64(v3, 12) + zstd_rotl64(v4, 18)
+        v1 = zstd_rotl64(v1 * p2, 31) * p1
+        h64 = (h64 ^ v1) * p1 + p4
+        v2 = zstd_rotl64(v2 * p2, 31) * p1
+        h64 = (h64 ^ v2) * p1 + p4
+        v3 = zstd_rotl64(v3 * p2, 31) * p1
+        h64 = (h64 ^ v3) * p1 + p4
+        v4 = zstd_rotl64(v4 * p2, 31) * p1
+        h64 = (h64 ^ v4) * p1 + p4
+    } else {
+        h64 = p5
+    }
+    h64 = h64 + len
+    while p + 8 <= end {
+        let k1 = zstd_rotl64(buf_read_u64_le(b, p) * p2, 31) * p1
+        h64 = zstd_rotl64(h64 ^ k1, 27) * p1 + p4
+        p = p + 8
+    }
+    if p + 4 <= end {
+        h64 = zstd_rotl64(h64 ^ buf_read_u32_le(b, p) * p1, 23) * p2 + p3
+        p = p + 4
+    }
+    while p < end {
+        h64 = zstd_rotl64(h64 ^ buf_get(b, p) * p5, 11) * p1
+        p = p + 1
+    }
+    h64 = (h64 ^ ushr(h64, 33)) * p2
+    h64 = (h64 ^ ushr(h64, 29)) * p3
+    h64 = h64 ^ ushr(h64, 32)
+    return h64
+}
+
+fn zstd_high_bit(v: i64) -> i64 {
+    if v <= 0 {
+        return 0
+    }
+    return 63 - clz64(v)
+}
+
+fn zstd_rb_init(inp: i64, start_off: i64, byte_len: i64, rb: i64) -> i64 {
+    if byte_len <= 0 {
+        return -1
+    }
+    let last_b = buf_get(inp, start_off + byte_len - 1)
+    if last_b <= 0 {
+        return -1
+    }
+    let hb = zstd_high_bit(last_b)
+    let mask = (1 << hb) - 1
+    let _ = arr_set(rb, 0, start_off)
+    let _ = arr_set(rb, 1, start_off + byte_len - 1)
+    let _ = arr_set(rb, 2, last_b & mask)
+    let _ = arr_set(rb, 3, hb)
+    return 0
+}
+
+fn zstd_rb_read(inp: i64, rb: i64, nbits: i64) -> i64 {
+    if nbits <= 0 {
+        return 0
+    }
+    let start_off = arr_get(rb, 0)
+    var pos = arr_get(rb, 1)
+    var bb = arr_get(rb, 2)
+    var bc = arr_get(rb, 3)
+    while bc < nbits && pos > start_off {
+        pos = pos - 1
+        bb = bb << 8 | buf_get(inp, pos)
+        bc = bc + 8
+    }
+    var val = 0
+    if bc >= nbits {
+        let shift = bc - nbits
+        val = ushr(bb, shift) & (1 << nbits) - 1
+        bb = bb & (1 << shift) - 1
+        bc = shift
+    } else {
+        val = bb << nbits - bc & (1 << nbits) - 1
+        bb = 0
+        bc = 0
+    }
+    let _ = arr_set(rb, 1, pos)
+    let _ = arr_set(rb, 2, bb)
+    let _ = arr_set(rb, 3, bc)
+    return val
+}
+
+fn zstd_rb_remaining(rb: i64) -> i64 {
+    return (arr_get(rb, 1) - arr_get(rb, 0)) * 8 + arr_get(rb, 3)
+}
+
+fn zstd_fse_build(norm: i64, num_syms: i64, al: i64, tbl: i64) -> i64 {
+    let ts = 1 << al
+    let _ = arr_resize(tbl, 2 + ts * 3)
+    let _ = arr_set(tbl, 0, al)
+    let _ = arr_set(tbl, 1, ts)
+    let sym_next = arr_new(num_syms + 4)
+    let _ = arr_resize(sym_next, num_syms + 4)
+    var high_thresh = ts - 1
+    var s = 0
+    while s < num_syms {
+        let c = arr_get(norm, s)
+        if c == -1 {
+            if high_thresh < 0 {
+                let _ = arr_free(sym_next)
+                return -1
+            }
+            let _ = arr_set(tbl, 2 + high_thresh, s)
+            high_thresh = high_thresh - 1
+            let _ = arr_set(sym_next, s, 1)
+        } else if c > 0 {
+            let _ = arr_set(sym_next, s, c)
+        }
+        s = s + 1
+    }
+    let step = ushr(ts, 1) + ushr(ts, 3) + 3
+    let mask = ts - 1
+    var pos = 0
+    s = 0
+    while s < num_syms {
+        let c = arr_get(norm, s)
+        if c > 0 {
+            if high_thresh < 0 {
+                let _ = arr_free(sym_next)
+                return -1
+            }
+            var k = 0
+            while k < c {
+                let _ = arr_set(tbl, 2 + pos, s)
+                pos = pos + step & mask
+                var spin = 0
+                while pos > high_thresh {
+                    pos = pos + step & mask
+                    spin = spin + 1
+                    if spin > ts {
+                        let _ = arr_free(sym_next)
+                        return -1
+                    }
+                }
+                k = k + 1
+            }
+        }
+        s = s + 1
+    }
+    if pos != 0 {
+        let _ = arr_free(sym_next)
+        return -1
+    }
+    var state = 0
+    while state < ts {
+        let sym = arr_get(tbl, 2 + state)
+        let ns = arr_get(sym_next, sym)
+        let _ = arr_set(sym_next, sym, ns + 1)
+        let nb = al - zstd_high_bit(ns)
+        let base = (ns << nb) - ts
+        let _ = arr_set(tbl, 2 + ts + state, nb)
+        let _ = arr_set(tbl, 2 + 2 * ts + state, base)
+        state = state + 1
+    }
+    let _ = arr_free(sym_next)
+    return 0
+}
+
+fn zstd_fse_build_rle(sym: i64, tbl: i64) -> i64 {
+    let _ = arr_resize(tbl, 5)
+    let _ = arr_set(tbl, 0, 0)
+    let _ = arr_set(tbl, 1, 1)
+    let _ = arr_set(tbl, 2, sym)
+    let _ = arr_set(tbl, 3, 0)
+    let _ = arr_set(tbl, 4, 0)
+    return 0
+}
+
+fn zstd_fse_read_table(inp: i64, off: i64, end_off: i64, max_sym: i64, max_al: i64, tbl: i64) -> i64 {
+    if off >= end_off {
+        return -1
+    }
+    let norm = arr_new(max_sym + 4)
+    let _ = arr_resize(norm, max_sym + 4)
+    var p = off
+    var bb = 0
+    var bc = 0
+    while bc < 32 && p < end_off {
+        bb = bb | buf_get(inp, p) << bc
+        p = p + 1
+        bc = bc + 8
+    }
+    let al = (bb & 15) + 5
+    if al > max_al {
+        let _ = arr_free(norm)
+        return -1
+    }
+    bb = ushr(bb, 4)
+    bc = bc - 4
+    var rem = (1 << al) + 1
+    var thresh = 1 << al
+    var nb = al + 1
+    var sym = 0
+    var prev_zero = 0
+    while rem > 1 && sym <= max_sym {
+        while bc < 32 && p < end_off {
+            bb = bb | buf_get(inp, p) << bc
+            p = p + 1
+            bc = bc + 8
+        }
+        if prev_zero == 1 {
+            var rep = bb & 3
+            bb = ushr(bb, 2)
+            bc = bc - 2
+            while rep == 3 {
+                sym = sym + 3
+                while bc < 16 && p < end_off {
+                    bb = bb | buf_get(inp, p) << bc
+                    p = p + 1
+                    bc = bc + 8
+                }
+                rep = bb & 3
+                bb = ushr(bb, 2)
+                bc = bc - 2
+            }
+            sym = sym + rep
+            prev_zero = 0
+            if sym > max_sym {
+                break
+            }
+            while bc < 32 && p < end_off {
+                bb = bb | buf_get(inp, p) << bc
+                p = p + 1
+                bc = bc + 8
+            }
+        }
+        let max_v = 2 * thresh - 1 - rem
+        var cnt = 0
+        let low = bb & (1 << nb - 1) - 1
+        if low < max_v {
+            cnt = low
+            bb = ushr(bb, nb - 1)
+            bc = bc - (nb - 1)
+        } else {
+            cnt = bb & (1 << nb) - 1
+            if cnt >= thresh {
+                cnt = cnt - max_v
+            }
+            bb = ushr(bb, nb)
+            bc = bc - nb
+        }
+        cnt = cnt - 1
+        if cnt < 0 {
+            rem = rem - 1
+        } else {
+            rem = rem - cnt
+        }
+        let _ = arr_set(norm, sym, cnt)
+        sym = sym + 1
+        if cnt == 0 {
+            prev_zero = 1
+        } else {
+            prev_zero = 0
+        }
+        while rem < thresh && nb > 1 {
+            nb = nb - 1
+            thresh = ushr(thresh, 1)
+        }
+    }
+    if rem != 1 {
+        let _ = arr_free(norm)
+        return -1
+    }
+    let build_rc = zstd_fse_build(norm, sym, al, tbl)
+    let _ = arr_free(norm)
+    if build_rc < 0 {
+        return -1
+    }
+    let unused_bytes = ushr(bc, 3)
+    return p - off - unused_bytes
+}
+
+fn zstd_build_predef_ll(tbl: i64) -> i64 {
+    let norm = arr_new(36)
+    let _ = arr_push(norm, 4)
+    let _ = arr_push(norm, 3)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 3)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, -1)
+    let _ = arr_push(norm, -1)
+    let _ = arr_push(norm, -1)
+    let _ = arr_push(norm, -1)
+    let rc = zstd_fse_build(norm, 36, 6, tbl)
+    let _ = arr_free(norm)
+    return rc
+}
+
+fn zstd_build_predef_ml(tbl: i64) -> i64 {
+    let norm = arr_new(53)
+    let _ = arr_push(norm, 1)
+    let _ = arr_push(norm, 4)
+    let _ = arr_push(norm, 3)
+    var i = 0
+    while i < 6 {
+        let _ = arr_push(norm, 2)
+        i = i + 1
+    }
+    i = 0
+    while i < 37 {
+        let _ = arr_push(norm, 1)
+        i = i + 1
+    }
+    i = 0
+    while i < 7 {
+        let _ = arr_push(norm, -1)
+        i = i + 1
+    }
+    let rc = zstd_fse_build(norm, 53, 6, tbl)
+    let _ = arr_free(norm)
+    return rc
+}
+
+fn zstd_build_predef_of(tbl: i64) -> i64 {
+    let norm = arr_new(29)
+    var i = 0
+    while i < 6 {
+        let _ = arr_push(norm, 1)
+        i = i + 1
+    }
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    let _ = arr_push(norm, 2)
+    i = 0
+    while i < 15 {
+        let _ = arr_push(norm, 1)
+        i = i + 1
+    }
+    i = 0
+    while i < 5 {
+        let _ = arr_push(norm, -1)
+        i = i + 1
+    }
+    let rc = zstd_fse_build(norm, 29, 5, tbl)
+    let _ = arr_free(norm)
+    return rc
+}
+
+fn zstd_init_ll_tables(ll_base: i64, ll_bits: i64) -> i64 {
+    var i = 0
+    while i < 16 {
+        let _ = arr_push(ll_base, i)
+        let _ = arr_push(ll_bits, 0)
+        i = i + 1
+    }
+    let _ = arr_push(ll_base, 16)
+    let _ = arr_push(ll_bits, 1)
+    let _ = arr_push(ll_base, 18)
+    let _ = arr_push(ll_bits, 1)
+    let _ = arr_push(ll_base, 20)
+    let _ = arr_push(ll_bits, 1)
+    let _ = arr_push(ll_base, 22)
+    let _ = arr_push(ll_bits, 1)
+    let _ = arr_push(ll_base, 24)
+    let _ = arr_push(ll_bits, 2)
+    let _ = arr_push(ll_base, 28)
+    let _ = arr_push(ll_bits, 2)
+    let _ = arr_push(ll_base, 32)
+    let _ = arr_push(ll_bits, 3)
+    let _ = arr_push(ll_base, 40)
+    let _ = arr_push(ll_bits, 3)
+    let _ = arr_push(ll_base, 48)
+    let _ = arr_push(ll_bits, 4)
+    let _ = arr_push(ll_base, 64)
+    let _ = arr_push(ll_bits, 6)
+    let _ = arr_push(ll_base, 128)
+    let _ = arr_push(ll_bits, 7)
+    let _ = arr_push(ll_base, 256)
+    let _ = arr_push(ll_bits, 8)
+    let _ = arr_push(ll_base, 512)
+    let _ = arr_push(ll_bits, 9)
+    let _ = arr_push(ll_base, 1024)
+    let _ = arr_push(ll_bits, 10)
+    let _ = arr_push(ll_base, 2048)
+    let _ = arr_push(ll_bits, 11)
+    let _ = arr_push(ll_base, 4096)
+    let _ = arr_push(ll_bits, 12)
+    let _ = arr_push(ll_base, 8192)
+    let _ = arr_push(ll_bits, 13)
+    let _ = arr_push(ll_base, 16384)
+    let _ = arr_push(ll_bits, 14)
+    let _ = arr_push(ll_base, 32768)
+    let _ = arr_push(ll_bits, 15)
+    let _ = arr_push(ll_base, 65536)
+    let _ = arr_push(ll_bits, 16)
+    return 0
+}
+
+fn zstd_init_ml_tables(ml_base: i64, ml_bits: i64) -> i64 {
+    var i = 0
+    while i < 32 {
+        let _ = arr_push(ml_base, 3 + i)
+        let _ = arr_push(ml_bits, 0)
+        i = i + 1
+    }
+    let _ = arr_push(ml_base, 35)
+    let _ = arr_push(ml_bits, 1)
+    let _ = arr_push(ml_base, 37)
+    let _ = arr_push(ml_bits, 1)
+    let _ = arr_push(ml_base, 39)
+    let _ = arr_push(ml_bits, 1)
+    let _ = arr_push(ml_base, 41)
+    let _ = arr_push(ml_bits, 1)
+    let _ = arr_push(ml_base, 43)
+    let _ = arr_push(ml_bits, 2)
+    let _ = arr_push(ml_base, 47)
+    let _ = arr_push(ml_bits, 2)
+    let _ = arr_push(ml_base, 51)
+    let _ = arr_push(ml_bits, 3)
+    let _ = arr_push(ml_base, 59)
+    let _ = arr_push(ml_bits, 3)
+    let _ = arr_push(ml_base, 67)
+    let _ = arr_push(ml_bits, 4)
+    let _ = arr_push(ml_base, 83)
+    let _ = arr_push(ml_bits, 4)
+    let _ = arr_push(ml_base, 99)
+    let _ = arr_push(ml_bits, 5)
+    let _ = arr_push(ml_base, 131)
+    let _ = arr_push(ml_bits, 7)
+    let _ = arr_push(ml_base, 259)
+    let _ = arr_push(ml_bits, 8)
+    let _ = arr_push(ml_base, 515)
+    let _ = arr_push(ml_bits, 9)
+    let _ = arr_push(ml_base, 1027)
+    let _ = arr_push(ml_bits, 10)
+    let _ = arr_push(ml_base, 2051)
+    let _ = arr_push(ml_bits, 11)
+    let _ = arr_push(ml_base, 4099)
+    let _ = arr_push(ml_bits, 12)
+    let _ = arr_push(ml_base, 8195)
+    let _ = arr_push(ml_bits, 13)
+    let _ = arr_push(ml_base, 16387)
+    let _ = arr_push(ml_bits, 14)
+    let _ = arr_push(ml_base, 32771)
+    let _ = arr_push(ml_bits, 15)
+    let _ = arr_push(ml_base, 65539)
+    let _ = arr_push(ml_bits, 16)
+    return 0
+}
+
+fn zstd_huff_read_table(inp: i64, off: i64, end_off: i64, huff_tbl: i64) -> i64 {
+    if off >= end_off {
+        return -1
+    }
+    let hbyte = buf_get(inp, off)
+    let weights = arr_new(260)
+    let _ = arr_resize(weights, 260)
+    var num_syms = 0
+    var consumed = 0
+    if hbyte >= 128 {
+        num_syms = hbyte - 127
+        let nbytes = (num_syms + 1) / 2
+        if off + 1 + nbytes > end_off {
+            let _ = arr_free(weights)
+            return -1
+        }
+        var i = 0
+        while i < num_syms {
+            let b = buf_get(inp, off + 1 + ushr(i, 1))
+            if i & 1 == 0 {
+                let _ = arr_set(weights, i, ushr(b, 4) & 15)
+            } else {
+                let _ = arr_set(weights, i, b & 15)
+            }
+            i = i + 1
+        }
+        consumed = 1 + nbytes
+    } else {
+        let comp_sz = hbyte
+        if comp_sz == 0 || off + 1 + comp_sz > end_off {
+            let _ = arr_free(weights)
+            return -1
+        }
+        let fse_tbl = arr_new(200)
+        let fse_hdr = zstd_fse_read_table(inp, off + 1, off + 1 + comp_sz, 12, 6, fse_tbl)
+        if fse_hdr < 0 || fse_hdr >= comp_sz {
+            let _ = arr_free(fse_tbl)
+            let _ = arr_free(weights)
+            return -1
+        }
+        let rb = arr_new(4)
+        let _ = arr_resize(rb, 4)
+        let stream_off = off + 1 + fse_hdr
+        let stream_len = comp_sz - fse_hdr
+        if zstd_rb_init(inp, stream_off, stream_len, rb) < 0 {
+            let _ = arr_free(rb)
+            let _ = arr_free(fse_tbl)
+            let _ = arr_free(weights)
+            return -1
+        }
+        let al = arr_get(fse_tbl, 0)
+        let ts = arr_get(fse_tbl, 1)
+        var st1 = zstd_rb_read(inp, rb, al)
+        var st2 = zstd_rb_read(inp, rb, al)
+        while num_syms < 255 {
+            let w1 = arr_get(fse_tbl, 2 + st1)
+            let _ = arr_set(weights, num_syms, w1)
+            num_syms = num_syms + 1
+            let nb1 = arr_get(fse_tbl, 2 + ts + st1)
+            let b1 = arr_get(fse_tbl, 2 + 2 * ts + st1)
+            if zstd_rb_remaining(rb) < nb1 {
+                if num_syms < 256 {
+                    let _ = arr_set(weights, num_syms, arr_get(fse_tbl, 2 + st2))
+                    num_syms = num_syms + 1
+                }
+                break
+            }
+            st1 = b1 + zstd_rb_read(inp, rb, nb1)
+            if num_syms >= 255 {
+                break
+            }
+            let w2 = arr_get(fse_tbl, 2 + st2)
+            let _ = arr_set(weights, num_syms, w2)
+            num_syms = num_syms + 1
+            let nb2 = arr_get(fse_tbl, 2 + ts + st2)
+            let b2 = arr_get(fse_tbl, 2 + 2 * ts + st2)
+            if zstd_rb_remaining(rb) < nb2 {
+                if num_syms < 256 {
+                    let _ = arr_set(weights, num_syms, arr_get(fse_tbl, 2 + st1))
+                    num_syms = num_syms + 1
+                }
+                break
+            }
+            st2 = b2 + zstd_rb_read(inp, rb, nb2)
+        }
+        let _ = arr_free(rb)
+        let _ = arr_free(fse_tbl)
+        consumed = 1 + comp_sz
+    }
+    var total_w = 0
+    var i = 0
+    while i < num_syms {
+        let w = arr_get(weights, i)
+        if w > 0 {
+            if w > 11 {
+                let _ = arr_free(weights)
+                return -1
+            }
+            total_w = total_w + (1 << w - 1)
+        }
+        i = i + 1
+    }
+    if total_w == 0 {
+        let _ = arr_free(weights)
+        return -1
+    }
+    let max_bits = zstd_high_bit(total_w) + 1
+    if max_bits > 11 {
+        let _ = arr_free(weights)
+        return -1
+    }
+    let left = (1 << max_bits) - total_w
+    if left <= 0 || left & left - 1 != 0 {
+        let _ = arr_free(weights)
+        return -1
+    }
+    let last_w = zstd_high_bit(left) + 1
+    let _ = arr_set(weights, num_syms, last_w)
+    num_syms = num_syms + 1
+    let rank_cnt = arr_new(16)
+    let _ = arr_resize(rank_cnt, 16)
+    i = 0
+    while i < num_syms {
+        let w = arr_get(weights, i)
+        if w > 0 {
+            let _ = arr_set(rank_cnt, w, arr_get(rank_cnt, w) + 1)
+        }
+        i = i + 1
+    }
+    let rank_idx = arr_new(16)
+    let _ = arr_resize(rank_idx, 16)
+    var cur_idx = 0
+    var w = 1
+    while w <= max_bits {
+        let _ = arr_set(rank_idx, w, cur_idx)
+        cur_idx = cur_idx + (arr_get(rank_cnt, w) << w - 1)
+        w = w + 1
+    }
+    let ts = 1 << max_bits
+    if cur_idx != ts {
+        let _ = arr_free(rank_cnt)
+        let _ = arr_free(rank_idx)
+        let _ = arr_free(weights)
+        return -1
+    }
+    let _ = arr_resize(huff_tbl, 2 + ts * 2)
+    let _ = arr_set(huff_tbl, 0, max_bits)
+    let _ = arr_set(huff_tbl, 1, ts)
+    i = 0
+    while i < num_syms {
+        let wt = arr_get(weights, i)
+        if wt > 0 {
+            let nb = max_bits + 1 - wt
+            let span = 1 << wt - 1
+            let base = arr_get(rank_idx, wt)
+            var k = 0
+            while k < span {
+                let _ = arr_set(huff_tbl, 2 + base + k, i)
+                let _ = arr_set(huff_tbl, 2 + ts + base + k, nb)
+                k = k + 1
+            }
+            let _ = arr_set(rank_idx, wt, base + span)
+        }
+        i = i + 1
+    }
+    let _ = arr_free(rank_cnt)
+    let _ = arr_free(rank_idx)
+    let _ = arr_free(weights)
+    return consumed
+}
+
+fn zstd_huff_decode_stream(inp: i64, start_off: i64, byte_len: i64, huff_tbl: i64, out_buf: i64, expected_len: i64) -> i64 {
+    let rb = arr_new(4)
+    let _ = arr_resize(rb, 4)
+    if zstd_rb_init(inp, start_off, byte_len, rb) < 0 {
+        let _ = arr_free(rb)
+        return -1
+    }
+    let max_bits = arr_get(huff_tbl, 0)
+    let ts = arr_get(huff_tbl, 1)
+    let mask = ts - 1
+    var pos = arr_get(rb, 1)
+    var bb = arr_get(rb, 2)
+    var bc = arr_get(rb, 3)
+    var produced = 0
+    while produced < expected_len {
+        while bc < max_bits && pos > start_off {
+            pos = pos - 1
+            bb = bb << 8 | buf_get(inp, pos)
+            bc = bc + 8
+        }
+        var peek = 0
+        if bc >= max_bits {
+            peek = ushr(bb, bc - max_bits) & mask
+        } else {
+            peek = bb << max_bits - bc & mask
+        }
+        let sym = arr_get(huff_tbl, 2 + peek)
+        let nb = arr_get(huff_tbl, 2 + ts + peek)
+        if nb <= 0 || nb > max_bits {
+            let _ = arr_free(rb)
+            return -1
+        }
+        let _ = buf_push(out_buf, sym)
+        if bc >= nb {
+            bc = bc - nb
+            bb = bb & (1 << bc) - 1
+        } else {
+            bc = 0
+            bb = 0
+        }
+        produced = produced + 1
+    }
+    let _ = arr_free(rb)
+    return 0
+}
+
+pub fn zstd_decompress_buf(inp: i64, max_out: i64) -> i64 {
+    let n = buf_len(inp)
+    if n < 4 {
+        return 0
+    }
+    let out = buf_new(4096)
+    let ll_base = arr_new(36)
+    let ll_bits = arr_new(36)
+    let _ = zstd_init_ll_tables(ll_base, ll_bits)
+    let ml_base = arr_new(53)
+    let ml_bits = arr_new(53)
+    let _ = zstd_init_ml_tables(ml_base, ml_bits)
+    let ll_tbl = arr_new(2048)
+    let of_tbl = arr_new(1024)
+    let ml_tbl = arr_new(2048)
+    let huff_tbl = arr_new(4200)
+    let rb = arr_new(4)
+    let _ = arr_resize(rb, 4)
+    var pos = 0
+    var err = 0
+    while pos + 4 <= n && err == 0 {
+        let magic = buf_read_u32_le(inp, pos)
+        if magic & 4294967280 == 407710288 {
+            if pos + 8 > n {
+                err = 1
+                break
+            }
+            let skip_sz = buf_read_u32_le(inp, pos + 4)
+            if pos + 8 + skip_sz > n {
+                err = 1
+                break
+            }
+            pos = pos + 8 + skip_sz
+            continue
+        }
+        if magic != 4247762216 {
+            err = 1
+            break
+        }
+        pos = pos + 4
+        if pos >= n {
+            err = 1
+            break
+        }
+        let fhd = buf_get(inp, pos)
+        pos = pos + 1
+        let fcs_flag = ushr(fhd, 6) & 3
+        let single_seg = ushr(fhd, 5) & 1
+        let csum_flag = ushr(fhd, 2) & 1
+        let dict_flag = fhd & 3
+        if ushr(fhd, 3) & 1 != 0 {
+            err = 1
+            break
+        }
+        if single_seg == 0 {
+            if pos >= n {
+                err = 1
+                break
+            }
+            pos = pos + 1
+        }
+        var dict_bytes = 0
+        if dict_flag == 1 {
+            dict_bytes = 1
+        } else if dict_flag == 2 {
+            dict_bytes = 2
+        } else if dict_flag == 3 {
+            dict_bytes = 4
+        }
+        if dict_bytes > 0 {
+            if pos + dict_bytes > n {
+                err = 1
+                break
+            }
+            var did = 0
+            var di = 0
+            while di < dict_bytes {
+                did = did | buf_get(inp, pos + di)
+                di = di + 1
+            }
+            if did != 0 {
+                err = 1
+                break
+            }
+            pos = pos + dict_bytes
+        }
+        var fcs_bytes = 0
+        if fcs_flag == 0 && single_seg == 1 {
+            fcs_bytes = 1
+        } else if fcs_flag == 1 {
+            fcs_bytes = 2
+        } else if fcs_flag == 2 {
+            fcs_bytes = 4
+        } else if fcs_flag == 3 {
+            fcs_bytes = 8
+        }
+        if pos + fcs_bytes > n {
+            err = 1
+            break
+        }
+        pos = pos + fcs_bytes
+        let frame_out_start = buf_len(out)
+        var rep1 = 1
+        var rep2 = 4
+        var rep3 = 8
+        var has_huff = 0
+        var has_ll = 0
+        var has_of = 0
+        var has_ml = 0
+        var last_blk = 0
+        while last_blk == 0 && err == 0 {
+            if pos + 3 > n {
+                err = 1
+                break
+            }
+            let bh = buf_get(inp, pos) | buf_get(inp, pos + 1) << 8 | buf_get(inp, pos + 2) << 16
+            pos = pos + 3
+            last_blk = bh & 1
+            let btype = ushr(bh, 1) & 3
+            let bsize = ushr(bh, 3)
+            if btype == 0 {
+                if pos + bsize > n || buf_len(out) + bsize > max_out {
+                    err = 1
+                    break
+                }
+                let _ = buf_push_buf(out, inp, pos, bsize)
+                pos = pos + bsize
+            } else if btype == 1 {
+                if pos >= n || buf_len(out) + bsize > max_out {
+                    err = 1
+                    break
+                }
+                let rv = buf_get(inp, pos)
+                pos = pos + 1
+                let cur_l = buf_len(out)
+                let _ = buf_resize(out, cur_l + bsize)
+                let _ = buf_fill(out, cur_l, bsize, rv)
+            } else if btype == 2 {
+                if pos + bsize > n {
+                    err = 1
+                    break
+                }
+                let blk_end = pos + bsize
+                var bp = pos
+                if bp >= blk_end {
+                    err = 1
+                    break
+                }
+                let lhdr = buf_get(inp, bp)
+                let ltype = lhdr & 3
+                let sfmt = ushr(lhdr, 2) & 3
+                var regen_sz = 0
+                var comp_sz = 0
+                var four_streams = 0
+                if ltype == 0 || ltype == 1 {
+                    if sfmt == 0 || sfmt == 2 {
+                        regen_sz = ushr(lhdr, 3)
+                        bp = bp + 1
+                    } else if sfmt == 1 {
+                        if bp + 2 > blk_end {
+                            err = 1
+                            break
+                        }
+                        regen_sz = ushr(lhdr, 4) | buf_get(inp, bp + 1) << 4
+                        bp = bp + 2
+                    } else {
+                        if bp + 3 > blk_end {
+                            err = 1
+                            break
+                        }
+                        regen_sz = ushr(lhdr, 4) | buf_get(inp, bp + 1) << 4 | buf_get(inp, bp + 2) << 12
+                        bp = bp + 3
+                    }
+                } else {
+                    if sfmt == 0 || sfmt == 1 {
+                        if bp + 3 > blk_end {
+                            err = 1
+                            break
+                        }
+                        let v24 = lhdr | buf_get(inp, bp + 1) << 8 | buf_get(inp, bp + 2) << 16
+                        regen_sz = ushr(v24, 4) & 1023
+                        comp_sz = ushr(v24, 14) & 1023
+                        if sfmt == 1 {
+                            four_streams = 1
+                        }
+                        bp = bp + 3
+                    } else if sfmt == 2 {
+                        if bp + 4 > blk_end {
+                            err = 1
+                            break
+                        }
+                        let v32 = buf_read_u32_le(inp, bp)
+                        regen_sz = ushr(v32, 4) & 16383
+                        comp_sz = ushr(v32, 18) & 16383
+                        four_streams = 1
+                        bp = bp + 4
+                    } else {
+                        if bp + 5 > blk_end {
+                            err = 1
+                            break
+                        }
+                        let v40 = buf_read_u32_le(inp, bp) | buf_get(inp, bp + 4) << 32
+                        regen_sz = ushr(v40, 4) & 262143
+                        comp_sz = ushr(v40, 22) & 262143
+                        four_streams = 1
+                        bp = bp + 5
+                    }
+                }
+                let lit_buf = buf_new(regen_sz + 16)
+                if ltype == 0 {
+                    if bp + regen_sz > blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    let _ = buf_push_buf(lit_buf, inp, bp, regen_sz)
+                    bp = bp + regen_sz
+                } else if ltype == 1 {
+                    if bp >= blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    let rv = buf_get(inp, bp)
+                    bp = bp + 1
+                    let _ = buf_resize(lit_buf, regen_sz)
+                    let _ = buf_fill(lit_buf, 0, regen_sz, rv)
+                } else {
+                    if bp + comp_sz > blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    let lit_end = bp + comp_sz
+                    var lp = bp
+                    if ltype == 2 {
+                        let hc = zstd_huff_read_table(inp, lp, lit_end, huff_tbl)
+                        if hc < 0 {
+                            let _ = buf_free(lit_buf)
+                            err = 1
+                            break
+                        }
+                        lp = lp + hc
+                        has_huff = 1
+                    } else if has_huff == 0 {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    if four_streams == 0 {
+                        if zstd_huff_decode_stream(inp, lp, lit_end - lp, huff_tbl, lit_buf, regen_sz) < 0 {
+                            let _ = buf_free(lit_buf)
+                            err = 1
+                            break
+                        }
+                    } else {
+                        if lp + 6 > lit_end {
+                            let _ = buf_free(lit_buf)
+                            err = 1
+                            break
+                        }
+                        let s1 = buf_get(inp, lp) | buf_get(inp, lp + 1) << 8
+                        let s2 = buf_get(inp, lp + 2) | buf_get(inp, lp + 3) << 8
+                        let s3 = buf_get(inp, lp + 4) | buf_get(inp, lp + 5) << 8
+                        lp = lp + 6
+                        let s4 = lit_end - lp - s1 - s2 - s3
+                        if s4 <= 0 || lp + s1 + s2 + s3 > lit_end {
+                            let _ = buf_free(lit_buf)
+                            err = 1
+                            break
+                        }
+                        let qsz = (regen_sz + 3) / 4
+                        let q4 = regen_sz - 3 * qsz
+                        if q4 < 0 || zstd_huff_decode_stream(inp, lp, s1, huff_tbl, lit_buf, qsz) < 0 || zstd_huff_decode_stream(inp, lp + s1, s2, huff_tbl, lit_buf, qsz) < 0 || zstd_huff_decode_stream(inp, lp + s1 + s2, s3, huff_tbl, lit_buf, qsz) < 0 || zstd_huff_decode_stream(inp, lp + s1 + s2 + s3, s4, huff_tbl, lit_buf, q4) < 0 {
+                            let _ = buf_free(lit_buf)
+                            err = 1
+                            break
+                        }
+                    }
+                    bp = lit_end
+                }
+                if bp >= blk_end {
+                    let _ = buf_free(lit_buf)
+                    err = 1
+                    break
+                }
+                let b0 = buf_get(inp, bp)
+                bp = bp + 1
+                var num_seq = 0
+                if b0 == 0 {
+                    num_seq = 0
+                } else if b0 < 128 {
+                    num_seq = b0
+                } else if b0 < 255 {
+                    if bp >= blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    num_seq = (b0 - 128 << 8) + buf_get(inp, bp)
+                    bp = bp + 1
+                } else {
+                    if bp + 2 > blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    num_seq = buf_get(inp, bp) + (buf_get(inp, bp + 1) << 8) + 32512
+                    bp = bp + 2
+                }
+                if num_seq == 0 {
+                    if buf_len(out) + buf_len(lit_buf) > max_out {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    let _ = buf_push_buf(out, lit_buf, 0, buf_len(lit_buf))
+                    let _ = buf_free(lit_buf)
+                    pos = blk_end
+                    continue
+                }
+                if bp >= blk_end {
+                    let _ = buf_free(lit_buf)
+                    err = 1
+                    break
+                }
+                let modes = buf_get(inp, bp)
+                bp = bp + 1
+                let ll_mode = ushr(modes, 6) & 3
+                let of_mode = ushr(modes, 4) & 3
+                let ml_mode = ushr(modes, 2) & 3
+                if ll_mode == 0 {
+                    let _ = zstd_build_predef_ll(ll_tbl)
+                    has_ll = 1
+                } else if ll_mode == 1 {
+                    if bp >= blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    let _ = zstd_fse_build_rle(buf_get(inp, bp), ll_tbl)
+                    bp = bp + 1
+                    has_ll = 1
+                } else if ll_mode == 2 {
+                    let used = zstd_fse_read_table(inp, bp, blk_end, 35, 9, ll_tbl)
+                    if used < 0 {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    bp = bp + used
+                    has_ll = 1
+                } else if has_ll == 0 {
+                    let _ = buf_free(lit_buf)
+                    err = 1
+                    break
+                }
+                if of_mode == 0 {
+                    let _ = zstd_build_predef_of(of_tbl)
+                    has_of = 1
+                } else if of_mode == 1 {
+                    if bp >= blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    let _ = zstd_fse_build_rle(buf_get(inp, bp), of_tbl)
+                    bp = bp + 1
+                    has_of = 1
+                } else if of_mode == 2 {
+                    let used = zstd_fse_read_table(inp, bp, blk_end, 31, 8, of_tbl)
+                    if used < 0 {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    bp = bp + used
+                    has_of = 1
+                } else if has_of == 0 {
+                    let _ = buf_free(lit_buf)
+                    err = 1
+                    break
+                }
+                if ml_mode == 0 {
+                    let _ = zstd_build_predef_ml(ml_tbl)
+                    has_ml = 1
+                } else if ml_mode == 1 {
+                    if bp >= blk_end {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    let _ = zstd_fse_build_rle(buf_get(inp, bp), ml_tbl)
+                    bp = bp + 1
+                    has_ml = 1
+                } else if ml_mode == 2 {
+                    let used = zstd_fse_read_table(inp, bp, blk_end, 52, 9, ml_tbl)
+                    if used < 0 {
+                        let _ = buf_free(lit_buf)
+                        err = 1
+                        break
+                    }
+                    bp = bp + used
+                    has_ml = 1
+                } else if has_ml == 0 {
+                    let _ = buf_free(lit_buf)
+                    err = 1
+                    break
+                }
+                if zstd_rb_init(inp, bp, blk_end - bp, rb) < 0 {
+                    let _ = buf_free(lit_buf)
+                    err = 1
+                    break
+                }
+                let ll_al = arr_get(ll_tbl, 0)
+                let ll_ts = arr_get(ll_tbl, 1)
+                let of_al = arr_get(of_tbl, 0)
+                let of_ts = arr_get(of_tbl, 1)
+                let ml_al = arr_get(ml_tbl, 0)
+                let ml_ts = arr_get(ml_tbl, 1)
+                var ll_st = zstd_rb_read(inp, rb, ll_al)
+                var of_st = zstd_rb_read(inp, rb, of_al)
+                var ml_st = zstd_rb_read(inp, rb, ml_al)
+                var lit_pos = 0
+                let lit_len = buf_len(lit_buf)
+                var si = 0
+                while si < num_seq {
+                    let ll_code = arr_get(ll_tbl, 2 + ll_st)
+                    let of_code = arr_get(of_tbl, 2 + of_st)
+                    let ml_code = arr_get(ml_tbl, 2 + ml_st)
+                    if ll_code > 35 || ml_code > 52 || of_code > 31 {
+                        err = 1
+                        break
+                    }
+                    let of_val = (1 << of_code) + zstd_rb_read(inp, rb, of_code)
+                    let ml_val = arr_get(ml_base, ml_code) + zstd_rb_read(inp, rb, arr_get(ml_bits, ml_code))
+                    let ll_val = arr_get(ll_base, ll_code) + zstd_rb_read(inp, rb, arr_get(ll_bits, ll_code))
+                    var actual_off = 0
+                    if of_val > 3 {
+                        actual_off = of_val - 3
+                        rep3 = rep2
+                        rep2 = rep1
+                        rep1 = actual_off
+                    } else {
+                        var ro = of_val
+                        if ll_val == 0 {
+                            ro = ro + 1
+                        }
+                        if ro == 1 {
+                            actual_off = rep1
+                        } else if ro == 2 {
+                            actual_off = rep2
+                            rep2 = rep1
+                            rep1 = actual_off
+                        } else if ro == 3 {
+                            actual_off = rep3
+                            rep3 = rep2
+                            rep2 = rep1
+                            rep1 = actual_off
+                        } else {
+                            actual_off = rep1 - 1
+                            rep3 = rep2
+                            rep2 = rep1
+                            rep1 = actual_off
+                        }
+                    }
+                    if ll_val > 0 {
+                        if lit_pos + ll_val > lit_len || buf_len(out) + ll_val > max_out {
+                            err = 1
+                            break
+                        }
+                        let _ = buf_push_buf(out, lit_buf, lit_pos, ll_val)
+                        lit_pos = lit_pos + ll_val
+                    }
+                    if ml_val > 0 {
+                        let cur_out = buf_len(out)
+                        if actual_off <= 0 || actual_off > cur_out - frame_out_start || cur_out + ml_val > max_out {
+                            err = 1
+                            break
+                        }
+                        if actual_off >= ml_val {
+                            let _ = buf_push_buf(out, out, cur_out - actual_off, ml_val)
+                        } else {
+                            var k = 0
+                            while k < ml_val {
+                                let _ = buf_push(out, buf_get(out, cur_out - actual_off + k))
+                                k = k + 1
+                            }
+                        }
+                    }
+                    if si + 1 < num_seq {
+                        let ll_nb = arr_get(ll_tbl, 2 + ll_ts + ll_st)
+                        let ll_bs = arr_get(ll_tbl, 2 + 2 * ll_ts + ll_st)
+                        ll_st = ll_bs + zstd_rb_read(inp, rb, ll_nb)
+                        let ml_nb = arr_get(ml_tbl, 2 + ml_ts + ml_st)
+                        let ml_bs = arr_get(ml_tbl, 2 + 2 * ml_ts + ml_st)
+                        ml_st = ml_bs + zstd_rb_read(inp, rb, ml_nb)
+                        let of_nb = arr_get(of_tbl, 2 + of_ts + of_st)
+                        let of_bs = arr_get(of_tbl, 2 + 2 * of_ts + of_st)
+                        of_st = of_bs + zstd_rb_read(inp, rb, of_nb)
+                    }
+                    si = si + 1
+                }
+                if err == 0 && lit_pos < lit_len {
+                    let rem_l = lit_len - lit_pos
+                    if buf_len(out) + rem_l > max_out {
+                        err = 1
+                    } else {
+                        let _ = buf_push_buf(out, lit_buf, lit_pos, rem_l)
+                    }
+                }
+                let _ = buf_free(lit_buf)
+                pos = blk_end
+            } else {
+                err = 1
+                break
+            }
+        }
+        if err == 0 && csum_flag == 1 {
+            if pos + 4 > n {
+                err = 1
+                break
+            }
+            let want_cs = buf_read_u32_le(inp, pos)
+            pos = pos + 4
+            let got_cs = zstd_xxh64(out, frame_out_start, buf_len(out) - frame_out_start) & 4294967295
+            if got_cs != want_cs {
+                err = 1
+                break
+            }
+        }
+    }
+    let _ = arr_free(ll_base)
+    let _ = arr_free(ll_bits)
+    let _ = arr_free(ml_base)
+    let _ = arr_free(ml_bits)
+    let _ = arr_free(ll_tbl)
+    let _ = arr_free(of_tbl)
+    let _ = arr_free(ml_tbl)
+    let _ = arr_free(huff_tbl)
+    let _ = arr_free(rb)
+    if err != 0 {
+        let _ = buf_free(out)
+        return 0
+    }
+    return out
+}
+
+fn zstd_build_fse_enc(dec_tbl: i64, num_syms: i64, enc_state: i64, enc_first: i64) -> i64 {
+    let ts = arr_get(dec_tbl, 1)
+    let _ = arr_resize(enc_state, num_syms * ts)
+    let _ = arr_resize(enc_first, num_syms)
+    var i = 0
+    while i < num_syms {
+        let _ = arr_set(enc_first, i, -1)
+        i = i + 1
+    }
+    var d_st = 0
+    while d_st < ts {
+        let sym = arr_get(dec_tbl, 2 + d_st)
+        let nb = arr_get(dec_tbl, 2 + ts + d_st)
+        let base = arr_get(dec_tbl, 2 + 2 * ts + d_st)
+        if sym < num_syms {
+            if arr_get(enc_first, sym) < 0 {
+                let _ = arr_set(enc_first, sym, d_st)
+            }
+            let span = 1 << nb
+            var k = 0
+            while k < span {
+                let nxt = base + k
+                if nxt >= 0 && nxt < ts {
+                    let packed = d_st << 16 | nb << 8 | k
+                    let _ = arr_set(enc_state, sym * ts + nxt, packed)
+                }
+                k = k + 1
+            }
+        }
+        d_st = d_st + 1
+    }
+    return 0
+}
+
+fn zstd_ll_to_code(ll: i64, ll_base: i64) -> i64 {
+    if ll < 16 {
+        return ll
+    }
+    var lo = 16
+    var hi = 35
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if arr_get(ll_base, mid) <= ll {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    return lo
+}
+
+fn zstd_ml_to_code(ml: i64, ml_base: i64) -> i64 {
+    if ml < 35 {
+        return ml - 3
+    }
+    var lo = 32
+    var hi = 52
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if arr_get(ml_base, mid) <= ml {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    return lo
+}
+
+fn zstd_fw_put(st_arr: i64, out_b: i64, val: i64, nbits: i64) -> i64 {
+    if nbits <= 0 {
+        return 0
+    }
+    var bb = arr_get(st_arr, 0)
+    var bc = arr_get(st_arr, 1)
+    let mask = (1 << nbits) - 1
+    bb = bb | (val & mask) << bc
+    bc = bc + nbits
+    while bc >= 8 {
+        let _ = buf_push(out_b, bb & 255)
+        bb = ushr(bb, 8)
+        bc = bc - 8
+    }
+    let _ = arr_set(st_arr, 0, bb)
+    let _ = arr_set(st_arr, 1, bc)
+    return 0
+}
+
+pub fn zstd_compress_buf(inp: i64) -> i64 {
+    let n = buf_len(inp)
+    let out = buf_new(n + 1024)
+    let _ = buf_resize(out, 9)
+    let _ = buf_write_u32_le(out, 0, 4247762216)
+    let _ = buf_set(out, 4, 164)
+    let _ = buf_write_u32_le(out, 5, n & 4294967295)
+    if n == 0 {
+        let _ = buf_push(out, 1)
+        let _ = buf_push(out, 0)
+        let _ = buf_push(out, 0)
+        let cs = zstd_xxh64(inp, 0, 0) & 4294967295
+        let p = buf_len(out)
+        let _ = buf_resize(out, p + 4)
+        let _ = buf_write_u32_le(out, p, cs)
+        return out
+    }
+    let ll_base = arr_new(36)
+    let ll_bits = arr_new(36)
+    let _ = zstd_init_ll_tables(ll_base, ll_bits)
+    let ml_base = arr_new(53)
+    let ml_bits = arr_new(53)
+    let _ = zstd_init_ml_tables(ml_base, ml_bits)
+    let ll_dec = arr_new(256)
+    let _ = zstd_build_predef_ll(ll_dec)
+    let ml_dec = arr_new(256)
+    let _ = zstd_build_predef_ml(ml_dec)
+    let of_dec = arr_new(128)
+    let _ = zstd_build_predef_of(of_dec)
+    let ll_enc = arr_new(36 * 64)
+    let ll_first = arr_new(36)
+    let _ = zstd_build_fse_enc(ll_dec, 36, ll_enc, ll_first)
+    let ml_enc = arr_new(53 * 64)
+    let ml_first = arr_new(53)
+    let _ = zstd_build_fse_enc(ml_dec, 53, ml_enc, ml_first)
+    let of_enc = arr_new(29 * 32)
+    let of_first = arr_new(29)
+    let _ = zstd_build_fse_enc(of_dec, 29, of_enc, of_first)
+    let ht = buf_new(65536)
+    let _ = buf_resize(ht, 65536)
+    let _ = buf_fill(ht, 0, 65536, 255)
+    let lits = buf_new(131072)
+    let seq_ll = arr_new(16384)
+    let seq_of = arr_new(16384)
+    let seq_ml = arr_new(16384)
+    let seq_bits = buf_new(65536)
+    let fw = arr_new(2)
+    let _ = arr_resize(fw, 2)
+    var rep1 = 1
+    var rep2 = 4
+    var rep3 = 8
+    var blk_start = 0
+    let max_blk = 131072
+    while blk_start < n {
+        var blk_len = n - blk_start
+        if blk_len > max_blk {
+            blk_len = max_blk
+        }
+        let blk_end = blk_start + blk_len
+        var is_last = 0
+        if blk_end >= n {
+            is_last = 1
+        }
+        let _ = buf_clear(lits)
+        let _ = arr_clear(seq_ll)
+        let _ = arr_clear(seq_of)
+        let _ = arr_clear(seq_ml)
+        let save_rep1 = rep1
+        let save_rep2 = rep2
+        let save_rep3 = rep3
+        var anchor = blk_start
+        var pos = blk_start
+        while pos + 4 <= blk_end {
+            let w4 = buf_read_u32_le(inp, pos)
+            let h = ushr(w4 * 506832829 & 4294967295, 19)
+            let b_off = h << 3
+            let cand0 = buf_read_u32_le(ht, b_off)
+            let cand1 = buf_read_u32_le(ht, b_off + 4)
+            let _ = buf_write_u32_le(ht, b_off + 4, cand0)
+            let _ = buf_write_u32_le(ht, b_off, pos)
+            var best_len = 0
+            var best_off = 0
+            var max_m = blk_end - pos
+            if max_m > 131074 {
+                max_m = 131074
+            }
+            if cand0 < pos && pos - cand0 <= 131072 && buf_read_u32_le(inp, cand0) == w4 {
+                var ml = 4
+                while ml + 8 <= max_m {
+                    let diff = buf_read_u64_le(inp, cand0 + ml) ^ buf_read_u64_le(inp, pos + ml)
+                    if diff != 0 {
+                        ml = ml + ushr(ctz64(diff), 3)
+                        break
+                    }
+                    ml = ml + 8
+                }
+                while ml < max_m && buf_get(inp, cand0 + ml) == buf_get(inp, pos + ml) {
+                    ml = ml + 1
+                }
+                best_len = ml
+                best_off = pos - cand0
+            }
+            if best_len < 64 && cand1 < pos && pos - cand1 <= 131072 && buf_read_u32_le(inp, cand1) == w4 {
+                var ml = 4
+                while ml + 8 <= max_m {
+                    let diff = buf_read_u64_le(inp, cand1 + ml) ^ buf_read_u64_le(inp, pos + ml)
+                    if diff != 0 {
+                        ml = ml + ushr(ctz64(diff), 3)
+                        break
+                    }
+                    ml = ml + 8
+                }
+                while ml < max_m && buf_get(inp, cand1 + ml) == buf_get(inp, pos + ml) {
+                    ml = ml + 1
+                }
+                if ml > best_len {
+                    best_len = ml
+                    best_off = pos - cand1
+                }
+            }
+            if best_len >= 4 {
+                let ll = pos - anchor
+                if ll > 0 {
+                    let _ = buf_push_buf(lits, inp, anchor, ll)
+                }
+                var of_val = 0
+                if ll > 0 {
+                    if best_off == rep1 {
+                        of_val = 1
+                    } else if best_off == rep2 {
+                        of_val = 2
+                        rep2 = rep1
+                        rep1 = best_off
+                    } else if best_off == rep3 {
+                        of_val = 3
+                        rep3 = rep2
+                        rep2 = rep1
+                        rep1 = best_off
+                    } else {
+                        of_val = best_off + 3
+                        rep3 = rep2
+                        rep2 = rep1
+                        rep1 = best_off
+                    }
+                } else {
+                    if best_off == rep2 {
+                        of_val = 1
+                        rep2 = rep1
+                        rep1 = best_off
+                    } else if best_off == rep3 {
+                        of_val = 2
+                        rep3 = rep2
+                        rep2 = rep1
+                        rep1 = best_off
+                    } else if best_off == rep1 - 1 && rep1 > 1 {
+                        of_val = 3
+                        rep3 = rep2
+                        rep2 = rep1
+                        rep1 = best_off
+                    } else {
+                        of_val = best_off + 3
+                        rep3 = rep2
+                        rep2 = rep1
+                        rep1 = best_off
+                    }
+                }
+                let _ = arr_push(seq_ll, ll)
+                let _ = arr_push(seq_of, of_val)
+                let _ = arr_push(seq_ml, best_len)
+                pos = pos + best_len
+                anchor = pos
+            } else {
+                pos = pos + 1
+            }
+        }
+        if anchor < blk_end {
+            let _ = buf_push_buf(lits, inp, anchor, blk_end - anchor)
+        }
+        let num_seq = arr_len(seq_ll)
+        var emitted_comp = 0
+        if num_seq > 0 {
+            let _ = buf_clear(seq_bits)
+            let _ = arr_set(fw, 0, 0)
+            let _ = arr_set(fw, 1, 0)
+            var si = num_seq - 1
+            let ll0 = arr_get(seq_ll, si)
+            let of0 = arr_get(seq_of, si)
+            let ml0 = arr_get(seq_ml, si)
+            let llc0 = zstd_ll_to_code(ll0, ll_base)
+            let mlc0 = zstd_ml_to_code(ml0, ml_base)
+            let ofc0 = zstd_high_bit(of0)
+            var ll_st = arr_get(ll_first, llc0)
+            var ml_st = arr_get(ml_first, mlc0)
+            var of_st = arr_get(of_first, ofc0)
+            let _ = zstd_fw_put(fw, seq_bits, ll0 - arr_get(ll_base, llc0), arr_get(ll_bits, llc0))
+            let _ = zstd_fw_put(fw, seq_bits, ml0 - arr_get(ml_base, mlc0), arr_get(ml_bits, mlc0))
+            let _ = zstd_fw_put(fw, seq_bits, of0 - (1 << ofc0), ofc0)
+            si = si - 1
+            while si >= 0 {
+                let ll = arr_get(seq_ll, si)
+                let ofv = arr_get(seq_of, si)
+                let ml = arr_get(seq_ml, si)
+                let llc = zstd_ll_to_code(ll, ll_base)
+                let mlc = zstd_ml_to_code(ml, ml_base)
+                let ofc = zstd_high_bit(ofv)
+                let of_pk = arr_get(of_enc, ofc * 32 + of_st)
+                of_st = ushr(of_pk, 16)
+                let _ = zstd_fw_put(fw, seq_bits, of_pk & 255, ushr(of_pk, 8) & 255)
+                let ml_pk = arr_get(ml_enc, mlc * 64 + ml_st)
+                ml_st = ushr(ml_pk, 16)
+                let _ = zstd_fw_put(fw, seq_bits, ml_pk & 255, ushr(ml_pk, 8) & 255)
+                let ll_pk = arr_get(ll_enc, llc * 64 + ll_st)
+                ll_st = ushr(ll_pk, 16)
+                let _ = zstd_fw_put(fw, seq_bits, ll_pk & 255, ushr(ll_pk, 8) & 255)
+                let _ = zstd_fw_put(fw, seq_bits, ll - arr_get(ll_base, llc), arr_get(ll_bits, llc))
+                let _ = zstd_fw_put(fw, seq_bits, ml - arr_get(ml_base, mlc), arr_get(ml_bits, mlc))
+                let _ = zstd_fw_put(fw, seq_bits, ofv - (1 << ofc), ofc)
+                si = si - 1
+            }
+            let _ = zstd_fw_put(fw, seq_bits, ml_st, 6)
+            let _ = zstd_fw_put(fw, seq_bits, of_st, 5)
+            let _ = zstd_fw_put(fw, seq_bits, ll_st, 6)
+            let _ = zstd_fw_put(fw, seq_bits, 1, 1)
+            if arr_get(fw, 1) > 0 {
+                let _ = buf_push(seq_bits, arr_get(fw, 0) & 255)
+            }
+            let lit_sz = buf_len(lits)
+            var lit_hdr_sz = 1
+            if lit_sz >= 32 && lit_sz < 4096 {
+                lit_hdr_sz = 2
+            } else if lit_sz >= 4096 {
+                lit_hdr_sz = 3
+            }
+            var seq_hdr_sz = 1
+            if num_seq >= 128 && num_seq < 32512 {
+                seq_hdr_sz = 2
+            } else if num_seq >= 32512 {
+                seq_hdr_sz = 3
+            }
+            let total_comp = lit_hdr_sz + lit_sz + seq_hdr_sz + 1 + buf_len(seq_bits)
+            if total_comp < blk_len {
+                let bh = is_last | 2 << 1 | total_comp << 3
+                let _ = buf_push(out, bh & 255)
+                let _ = buf_push(out, ushr(bh, 8) & 255)
+                let _ = buf_push(out, ushr(bh, 16) & 255)
+                if lit_hdr_sz == 1 {
+                    let _ = buf_push(out, lit_sz << 3)
+                } else if lit_hdr_sz == 2 {
+                    let lh = 1 << 2 | lit_sz << 4
+                    let _ = buf_push(out, lh & 255)
+                    let _ = buf_push(out, ushr(lh, 8) & 255)
+                } else {
+                    let lh = 3 << 2 | lit_sz << 4
+                    let _ = buf_push(out, lh & 255)
+                    let _ = buf_push(out, ushr(lh, 8) & 255)
+                    let _ = buf_push(out, ushr(lh, 16) & 255)
+                }
+                let _ = buf_push_buf(out, lits, 0, lit_sz)
+                if num_seq < 128 {
+                    let _ = buf_push(out, num_seq)
+                } else if num_seq < 32512 {
+                    let _ = buf_push(out, 128 + ushr(num_seq, 8))
+                    let _ = buf_push(out, num_seq & 255)
+                } else {
+                    let rem_s = num_seq - 32512
+                    let _ = buf_push(out, 255)
+                    let _ = buf_push(out, rem_s & 255)
+                    let _ = buf_push(out, ushr(rem_s, 8) & 255)
+                }
+                let _ = buf_push(out, 0)
+                let _ = buf_push_buf(out, seq_bits, 0, buf_len(seq_bits))
+                emitted_comp = 1
+            }
+        }
+        if emitted_comp == 0 {
+            rep1 = save_rep1
+            rep2 = save_rep2
+            rep3 = save_rep3
+            let bh = is_last | blk_len << 3
+            let _ = buf_push(out, bh & 255)
+            let _ = buf_push(out, ushr(bh, 8) & 255)
+            let _ = buf_push(out, ushr(bh, 16) & 255)
+            let _ = buf_push_buf(out, inp, blk_start, blk_len)
+        }
+        blk_start = blk_end
+    }
+    let cs = zstd_xxh64(inp, 0, n) & 4294967295
+    let end_p = buf_len(out)
+    let _ = buf_resize(out, end_p + 4)
+    let _ = buf_write_u32_le(out, end_p, cs)
+    let _ = buf_free(ht)
+    let _ = buf_free(lits)
+    let _ = buf_free(seq_bits)
+    let _ = arr_free(seq_ll)
+    let _ = arr_free(seq_of)
+    let _ = arr_free(seq_ml)
+    let _ = arr_free(fw)
+    let _ = arr_free(ll_base)
+    let _ = arr_free(ll_bits)
+    let _ = arr_free(ml_base)
+    let _ = arr_free(ml_bits)
+    let _ = arr_free(ll_dec)
+    let _ = arr_free(ml_dec)
+    let _ = arr_free(of_dec)
+    let _ = arr_free(ll_enc)
+    let _ = arr_free(ll_first)
+    let _ = arr_free(ml_enc)
+    let _ = arr_free(ml_first)
+    let _ = arr_free(of_enc)
+    let _ = arr_free(of_first)
+    return out
+}
+
+pub fn tek_zstd(mode: i64, args: StrVec) -> i64 {
+    var decomp = 0
+    var to_stdout = 0
+    var keep = 1
+    if mode == 1 {
+        decomp = 1
+    }
+    if mode == 2 {
+        decomp = 1
+        to_stdout = 1
+    }
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-d") == 1 || a.eq("--decompress") == 1 {
+            decomp = 1
+        } else if a.eq("-c") == 1 || a.eq("--stdout") == 1 {
+            to_stdout = 1
+        } else if a.eq("-k") == 1 || a.eq("--keep") == 1 {
+            keep = 1
+        } else if a.eq("--rm") == 1 {
+            keep = 0
+        } else if a.eq("-f") == 1 || a.eq("-q") == 1 || a.eq("--force") == 1 || a.eq("--quiet") == 1 {
+            keep = keep
+        } else if a.eq("-o") == 1 && i + 1 < args.len() {
+            i = i + 1
+        } else if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 100 {
+                    decomp = 1
+                } else if c == 99 {
+                    to_stdout = 1
+                } else if c == 107 {
+                    keep = 1
+                }
+                k = k + 1
+            }
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+        to_stdout = 1
+    }
+    let max_out = 536870912
+    var rc = 0
+    for f in files {
+        let inp = buf_read_file(f)
+        if inp == 0 {
+            let _ = eprint_str(f"zstd: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        var res = 0
+        if decomp == 1 {
+            res = zstd_decompress_buf(inp, max_out)
+            if res == 0 {
+                let _ = eprint_str(f"zstd: {f}: invalid or oversized zstd stream")
+                let _ = buf_free(inp)
+                rc = 1
+                continue
+            }
+        } else {
+            res = zstd_compress_buf(inp)
+        }
+        let _ = buf_free(inp)
+        if to_stdout == 1 || f.eq("-") == 1 {
+            let _ = buf_write_stdout(res)
+        } else if decomp == 1 {
+            var out_p = f"{f}.out"
+            if f.ends_with(".zst") == 1 {
+                out_p = f.slice(0, f.len() - 4)
+            }
+            if buf_write_file(out_p, res) == 0 {
+                let _ = eprint_str(f"zstd: failed to write `{out_p}`")
+                rc = 1
+            } else if keep == 0 {
+                let _ = fs_remove(f)
+            }
+        } else {
+            let out_p = f"{f}.zst"
+            if buf_write_file(out_p, res) == 0 {
+                let _ = eprint_str(f"zstd: failed to write `{out_p}`")
+                rc = 1
+            } else if keep == 0 {
+                let _ = fs_remove(f)
+            }
+        }
+        let _ = buf_free(res)
+    }
+    return rc
+}
+
+test "zstd_roundtrip_checksum_and_safe_replace" {
+    let chunk = "alpha,beta,gamma,delta,0123456789,tekbox-zstd-frame\n"
+    let big = buf_new(4096)
+    var i = 0
+    while i < 80 {
+        let _ = buf_push_str(big, chunk)
+        i = i + 1
+    }
+    let comp = zstd_compress_buf(big)
+    assert(comp != 0)
+    assert(buf_len(comp) < buf_len(big))
+    assert_eq(buf_get(comp, 0), 40)
+    assert_eq(buf_get(comp, 1), 181)
+    assert_eq(buf_get(comp, 2), 47)
+    assert_eq(buf_get(comp, 3), 253)
+    let decomp = zstd_decompress_buf(comp, 1048576)
+    assert(decomp != 0)
+    assert_eq(buf_len(decomp), buf_len(big))
+    assert_str_eq(buf_to_str(decomp, 0, chunk.len()), chunk)
+    let last_idx = buf_len(comp) - 1
+    let _ = buf_set(comp, last_idx, buf_get(comp, last_idx) ^ 255)
+    assert_eq(zstd_decompress_buf(comp, 1048576), 0)
+    let _ = buf_free(big)
+    let _ = buf_free(comp)
+    let _ = buf_free(decomp)
+    let dir = test_tempdir()
+    let sample = path_join(dir, "sample.txt")
+    let _ = fs_write_str(sample, "hello safe replace zstd\n")
+    let zst_args = svec_new()
+    let _ = zst_args.push(sample)
+    assert_eq(tek_zstd(0, zst_args), 0)
+    assert_eq(fs_exists_str(sample), 1)
+    assert_eq(fs_exists_str(f"{sample}.zst"), 1)
+    let corrupt = path_join(dir, "corrupt.zst")
+    let _ = fs_write_str(corrupt, "not a zstd frame")
+    let bad_args = svec_new()
+    let _ = bad_args.push("--rm")
+    let _ = bad_args.push(corrupt)
+    assert_eq(tek_zstd(1, bad_args), 1)
+    assert_eq(fs_exists_str(corrupt), 1)
+}
+
+bench "zstd_roundtrip_32kb" {
+    let data = buf_new(32768)
+    var i = 0
+    while i < 512 {
+        let _ = buf_push_str(data, "2026-12-20 INFO tekbox benchmark zstd stream payload line 012345\n")
+        i = i + 1
+    }
+    let comp = zstd_compress_buf(data)
+    let dec = zstd_decompress_buf(comp, 1048576)
+    let _ = buf_free(dec)
+    let _ = buf_free(comp)
+    let _ = buf_free(data)
+}

@@ -1,0 +1,16 @@
+.db
+.direnv
+/result*
+/tmp
+
+# tektite & release staging
+target/
+dist/
+
+# docs (VitePress)
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+
+# TLA+ trace outputs
+tla/*_trace.jsonl

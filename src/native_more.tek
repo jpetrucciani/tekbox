@@ -1,0 +1,2902 @@
+//! Pure native Tektite implementations of 14 additional applets:
+//! `sha256sum`, `sha512sum`, `test`, `[`, `expr`, `date`, `uname`, `id`,
+//! `jwt`, `errno`, `sponge`, `grep`, `diff`, `printf`.
+//!
+//! Zero `swiss_dispatch` calls, zero Mutex/HashMap handle overhead in hot loops.
+fn sha256_k_table() -> i64 {
+    let k = arr_new(64)
+    let _ = arr_push(k, 1116352408)
+    let _ = arr_push(k, 1899447441)
+    let _ = arr_push(k, 3049323471)
+    let _ = arr_push(k, 3921009573)
+    let _ = arr_push(k, 961987163)
+    let _ = arr_push(k, 1508970993)
+    let _ = arr_push(k, 2453635748)
+    let _ = arr_push(k, 2870763221)
+    let _ = arr_push(k, 3624381080)
+    let _ = arr_push(k, 310598401)
+    let _ = arr_push(k, 607225278)
+    let _ = arr_push(k, 1426881987)
+    let _ = arr_push(k, 1925078388)
+    let _ = arr_push(k, 2162078206)
+    let _ = arr_push(k, 2614888103)
+    let _ = arr_push(k, 3248222580)
+    let _ = arr_push(k, 3835390401)
+    let _ = arr_push(k, 4022224774)
+    let _ = arr_push(k, 264347078)
+    let _ = arr_push(k, 604807628)
+    let _ = arr_push(k, 770255983)
+    let _ = arr_push(k, 1249150122)
+    let _ = arr_push(k, 1555081692)
+    let _ = arr_push(k, 1996064986)
+    let _ = arr_push(k, 2554220882)
+    let _ = arr_push(k, 2821834349)
+    let _ = arr_push(k, 2952996808)
+    let _ = arr_push(k, 3210313671)
+    let _ = arr_push(k, 3336571891)
+    let _ = arr_push(k, 3584528711)
+    let _ = arr_push(k, 113926993)
+    let _ = arr_push(k, 338241895)
+    let _ = arr_push(k, 666307205)
+    let _ = arr_push(k, 773529912)
+    let _ = arr_push(k, 1294757372)
+    let _ = arr_push(k, 1396182291)
+    let _ = arr_push(k, 1695183700)
+    let _ = arr_push(k, 1986661051)
+    let _ = arr_push(k, 2177026350)
+    let _ = arr_push(k, 2456956037)
+    let _ = arr_push(k, 2730485921)
+    let _ = arr_push(k, 2820302411)
+    let _ = arr_push(k, 3259730800)
+    let _ = arr_push(k, 3345764771)
+    let _ = arr_push(k, 3516065817)
+    let _ = arr_push(k, 3600352804)
+    let _ = arr_push(k, 4094571909)
+    let _ = arr_push(k, 275423344)
+    let _ = arr_push(k, 430227734)
+    let _ = arr_push(k, 506948616)
+    let _ = arr_push(k, 659060556)
+    let _ = arr_push(k, 883997877)
+    let _ = arr_push(k, 958139571)
+    let _ = arr_push(k, 1322822218)
+    let _ = arr_push(k, 1537002063)
+    let _ = arr_push(k, 1747873779)
+    let _ = arr_push(k, 1955562222)
+    let _ = arr_push(k, 2024104815)
+    let _ = arr_push(k, 2227730452)
+    let _ = arr_push(k, 2361852424)
+    let _ = arr_push(k, 2428436474)
+    let _ = arr_push(k, 2756734187)
+    let _ = arr_push(k, 3204031479)
+    let _ = arr_push(k, 3329325298)
+    return k
+}
+
+fn sha256_compress_block(st: i64, blk: i64, off: i64) -> i64 {
+    var w0 = buf_read_u32_be(blk, off)
+    var w1 = buf_read_u32_be(blk, off + 4)
+    var w2 = buf_read_u32_be(blk, off + 8)
+    var w3 = buf_read_u32_be(blk, off + 12)
+    var w4 = buf_read_u32_be(blk, off + 16)
+    var w5 = buf_read_u32_be(blk, off + 20)
+    var w6 = buf_read_u32_be(blk, off + 24)
+    var w7 = buf_read_u32_be(blk, off + 28)
+    var w8 = buf_read_u32_be(blk, off + 32)
+    var w9 = buf_read_u32_be(blk, off + 36)
+    var w10 = buf_read_u32_be(blk, off + 40)
+    var w11 = buf_read_u32_be(blk, off + 44)
+    var w12 = buf_read_u32_be(blk, off + 48)
+    var w13 = buf_read_u32_be(blk, off + 52)
+    var w14 = buf_read_u32_be(blk, off + 56)
+    var w15 = buf_read_u32_be(blk, off + 60)
+    var a = arr_get(st, 0)
+    var bb = arr_get(st, 1)
+    var c = arr_get(st, 2)
+    var d = arr_get(st, 3)
+    var e = arr_get(st, 4)
+    var f = arr_get(st, 5)
+    var g = arr_get(st, 6)
+    var h = arr_get(st, 7)
+    var t1 = 0
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 1116352408 + w0 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 1899447441 + w1 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 3049323471 + w2 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 3921009573 + w3 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 961987163 + w4 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 1508970993 + w5 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 2453635748 + w6 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 2870763221 + w7 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 3624381080 + w8 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 310598401 + w9 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 607225278 + w10 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 1426881987 + w11 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 1925078388 + w12 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 2162078206 + w13 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 2614888103 + w14 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 3248222580 + w15 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    w0 = w0 + (rotr32(w1, 7) ^ rotr32(w1, 18) ^ ushr(w1, 3)) + w9 + (rotr32(w14, 17) ^ rotr32(w14, 19) ^ ushr(w14, 10)) & 4294967295
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 3835390401 + w0 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    w1 = w1 + (rotr32(w2, 7) ^ rotr32(w2, 18) ^ ushr(w2, 3)) + w10 + (rotr32(w15, 17) ^ rotr32(w15, 19) ^ ushr(w15, 10)) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 4022224774 + w1 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    w2 = w2 + (rotr32(w3, 7) ^ rotr32(w3, 18) ^ ushr(w3, 3)) + w11 + (rotr32(w0, 17) ^ rotr32(w0, 19) ^ ushr(w0, 10)) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 264347078 + w2 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    w3 = w3 + (rotr32(w4, 7) ^ rotr32(w4, 18) ^ ushr(w4, 3)) + w12 + (rotr32(w1, 17) ^ rotr32(w1, 19) ^ ushr(w1, 10)) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 604807628 + w3 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    w4 = w4 + (rotr32(w5, 7) ^ rotr32(w5, 18) ^ ushr(w5, 3)) + w13 + (rotr32(w2, 17) ^ rotr32(w2, 19) ^ ushr(w2, 10)) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 770255983 + w4 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    w5 = w5 + (rotr32(w6, 7) ^ rotr32(w6, 18) ^ ushr(w6, 3)) + w14 + (rotr32(w3, 17) ^ rotr32(w3, 19) ^ ushr(w3, 10)) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 1249150122 + w5 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    w6 = w6 + (rotr32(w7, 7) ^ rotr32(w7, 18) ^ ushr(w7, 3)) + w15 + (rotr32(w4, 17) ^ rotr32(w4, 19) ^ ushr(w4, 10)) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 1555081692 + w6 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    w7 = w7 + (rotr32(w8, 7) ^ rotr32(w8, 18) ^ ushr(w8, 3)) + w0 + (rotr32(w5, 17) ^ rotr32(w5, 19) ^ ushr(w5, 10)) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 1996064986 + w7 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    w8 = w8 + (rotr32(w9, 7) ^ rotr32(w9, 18) ^ ushr(w9, 3)) + w1 + (rotr32(w6, 17) ^ rotr32(w6, 19) ^ ushr(w6, 10)) & 4294967295
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 2554220882 + w8 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    w9 = w9 + (rotr32(w10, 7) ^ rotr32(w10, 18) ^ ushr(w10, 3)) + w2 + (rotr32(w7, 17) ^ rotr32(w7, 19) ^ ushr(w7, 10)) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 2821834349 + w9 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    w10 = w10 + (rotr32(w11, 7) ^ rotr32(w11, 18) ^ ushr(w11, 3)) + w3 + (rotr32(w8, 17) ^ rotr32(w8, 19) ^ ushr(w8, 10)) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 2952996808 + w10 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    w11 = w11 + (rotr32(w12, 7) ^ rotr32(w12, 18) ^ ushr(w12, 3)) + w4 + (rotr32(w9, 17) ^ rotr32(w9, 19) ^ ushr(w9, 10)) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 3210313671 + w11 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    w12 = w12 + (rotr32(w13, 7) ^ rotr32(w13, 18) ^ ushr(w13, 3)) + w5 + (rotr32(w10, 17) ^ rotr32(w10, 19) ^ ushr(w10, 10)) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 3336571891 + w12 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    w13 = w13 + (rotr32(w14, 7) ^ rotr32(w14, 18) ^ ushr(w14, 3)) + w6 + (rotr32(w11, 17) ^ rotr32(w11, 19) ^ ushr(w11, 10)) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 3584528711 + w13 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    w14 = w14 + (rotr32(w15, 7) ^ rotr32(w15, 18) ^ ushr(w15, 3)) + w7 + (rotr32(w12, 17) ^ rotr32(w12, 19) ^ ushr(w12, 10)) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 113926993 + w14 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    w15 = w15 + (rotr32(w0, 7) ^ rotr32(w0, 18) ^ ushr(w0, 3)) + w8 + (rotr32(w13, 17) ^ rotr32(w13, 19) ^ ushr(w13, 10)) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 338241895 + w15 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    w0 = w0 + (rotr32(w1, 7) ^ rotr32(w1, 18) ^ ushr(w1, 3)) + w9 + (rotr32(w14, 17) ^ rotr32(w14, 19) ^ ushr(w14, 10)) & 4294967295
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 666307205 + w0 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    w1 = w1 + (rotr32(w2, 7) ^ rotr32(w2, 18) ^ ushr(w2, 3)) + w10 + (rotr32(w15, 17) ^ rotr32(w15, 19) ^ ushr(w15, 10)) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 773529912 + w1 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    w2 = w2 + (rotr32(w3, 7) ^ rotr32(w3, 18) ^ ushr(w3, 3)) + w11 + (rotr32(w0, 17) ^ rotr32(w0, 19) ^ ushr(w0, 10)) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 1294757372 + w2 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    w3 = w3 + (rotr32(w4, 7) ^ rotr32(w4, 18) ^ ushr(w4, 3)) + w12 + (rotr32(w1, 17) ^ rotr32(w1, 19) ^ ushr(w1, 10)) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 1396182291 + w3 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    w4 = w4 + (rotr32(w5, 7) ^ rotr32(w5, 18) ^ ushr(w5, 3)) + w13 + (rotr32(w2, 17) ^ rotr32(w2, 19) ^ ushr(w2, 10)) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 1695183700 + w4 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    w5 = w5 + (rotr32(w6, 7) ^ rotr32(w6, 18) ^ ushr(w6, 3)) + w14 + (rotr32(w3, 17) ^ rotr32(w3, 19) ^ ushr(w3, 10)) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 1986661051 + w5 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    w6 = w6 + (rotr32(w7, 7) ^ rotr32(w7, 18) ^ ushr(w7, 3)) + w15 + (rotr32(w4, 17) ^ rotr32(w4, 19) ^ ushr(w4, 10)) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 2177026350 + w6 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    w7 = w7 + (rotr32(w8, 7) ^ rotr32(w8, 18) ^ ushr(w8, 3)) + w0 + (rotr32(w5, 17) ^ rotr32(w5, 19) ^ ushr(w5, 10)) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 2456956037 + w7 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    w8 = w8 + (rotr32(w9, 7) ^ rotr32(w9, 18) ^ ushr(w9, 3)) + w1 + (rotr32(w6, 17) ^ rotr32(w6, 19) ^ ushr(w6, 10)) & 4294967295
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 2730485921 + w8 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    w9 = w9 + (rotr32(w10, 7) ^ rotr32(w10, 18) ^ ushr(w10, 3)) + w2 + (rotr32(w7, 17) ^ rotr32(w7, 19) ^ ushr(w7, 10)) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 2820302411 + w9 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    w10 = w10 + (rotr32(w11, 7) ^ rotr32(w11, 18) ^ ushr(w11, 3)) + w3 + (rotr32(w8, 17) ^ rotr32(w8, 19) ^ ushr(w8, 10)) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 3259730800 + w10 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    w11 = w11 + (rotr32(w12, 7) ^ rotr32(w12, 18) ^ ushr(w12, 3)) + w4 + (rotr32(w9, 17) ^ rotr32(w9, 19) ^ ushr(w9, 10)) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 3345764771 + w11 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    w12 = w12 + (rotr32(w13, 7) ^ rotr32(w13, 18) ^ ushr(w13, 3)) + w5 + (rotr32(w10, 17) ^ rotr32(w10, 19) ^ ushr(w10, 10)) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 3516065817 + w12 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    w13 = w13 + (rotr32(w14, 7) ^ rotr32(w14, 18) ^ ushr(w14, 3)) + w6 + (rotr32(w11, 17) ^ rotr32(w11, 19) ^ ushr(w11, 10)) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 3600352804 + w13 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    w14 = w14 + (rotr32(w15, 7) ^ rotr32(w15, 18) ^ ushr(w15, 3)) + w7 + (rotr32(w12, 17) ^ rotr32(w12, 19) ^ ushr(w12, 10)) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 4094571909 + w14 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    w15 = w15 + (rotr32(w0, 7) ^ rotr32(w0, 18) ^ ushr(w0, 3)) + w8 + (rotr32(w13, 17) ^ rotr32(w13, 19) ^ ushr(w13, 10)) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 275423344 + w15 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    w0 = w0 + (rotr32(w1, 7) ^ rotr32(w1, 18) ^ ushr(w1, 3)) + w9 + (rotr32(w14, 17) ^ rotr32(w14, 19) ^ ushr(w14, 10)) & 4294967295
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 430227734 + w0 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    w1 = w1 + (rotr32(w2, 7) ^ rotr32(w2, 18) ^ ushr(w2, 3)) + w10 + (rotr32(w15, 17) ^ rotr32(w15, 19) ^ ushr(w15, 10)) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 506948616 + w1 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    w2 = w2 + (rotr32(w3, 7) ^ rotr32(w3, 18) ^ ushr(w3, 3)) + w11 + (rotr32(w0, 17) ^ rotr32(w0, 19) ^ ushr(w0, 10)) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 659060556 + w2 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    w3 = w3 + (rotr32(w4, 7) ^ rotr32(w4, 18) ^ ushr(w4, 3)) + w12 + (rotr32(w1, 17) ^ rotr32(w1, 19) ^ ushr(w1, 10)) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 883997877 + w3 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    w4 = w4 + (rotr32(w5, 7) ^ rotr32(w5, 18) ^ ushr(w5, 3)) + w13 + (rotr32(w2, 17) ^ rotr32(w2, 19) ^ ushr(w2, 10)) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 958139571 + w4 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    w5 = w5 + (rotr32(w6, 7) ^ rotr32(w6, 18) ^ ushr(w6, 3)) + w14 + (rotr32(w3, 17) ^ rotr32(w3, 19) ^ ushr(w3, 10)) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 1322822218 + w5 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    w6 = w6 + (rotr32(w7, 7) ^ rotr32(w7, 18) ^ ushr(w7, 3)) + w15 + (rotr32(w4, 17) ^ rotr32(w4, 19) ^ ushr(w4, 10)) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 1537002063 + w6 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    w7 = w7 + (rotr32(w8, 7) ^ rotr32(w8, 18) ^ ushr(w8, 3)) + w0 + (rotr32(w5, 17) ^ rotr32(w5, 19) ^ ushr(w5, 10)) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 1747873779 + w7 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    w8 = w8 + (rotr32(w9, 7) ^ rotr32(w9, 18) ^ ushr(w9, 3)) + w1 + (rotr32(w6, 17) ^ rotr32(w6, 19) ^ ushr(w6, 10)) & 4294967295
+    t1 = h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + (e & f ^ (e ^ 4294967295) & g) + 1955562222 + w8 & 4294967295
+    d = d + t1 & 4294967295
+    h = t1 + (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + (a & bb ^ a & c ^ bb & c) & 4294967295
+    w9 = w9 + (rotr32(w10, 7) ^ rotr32(w10, 18) ^ ushr(w10, 3)) + w2 + (rotr32(w7, 17) ^ rotr32(w7, 19) ^ ushr(w7, 10)) & 4294967295
+    t1 = g + (rotr32(d, 6) ^ rotr32(d, 11) ^ rotr32(d, 25)) + (d & e ^ (d ^ 4294967295) & f) + 2024104815 + w9 & 4294967295
+    c = c + t1 & 4294967295
+    g = t1 + (rotr32(h, 2) ^ rotr32(h, 13) ^ rotr32(h, 22)) + (h & a ^ h & bb ^ a & bb) & 4294967295
+    w10 = w10 + (rotr32(w11, 7) ^ rotr32(w11, 18) ^ ushr(w11, 3)) + w3 + (rotr32(w8, 17) ^ rotr32(w8, 19) ^ ushr(w8, 10)) & 4294967295
+    t1 = f + (rotr32(c, 6) ^ rotr32(c, 11) ^ rotr32(c, 25)) + (c & d ^ (c ^ 4294967295) & e) + 2227730452 + w10 & 4294967295
+    bb = bb + t1 & 4294967295
+    f = t1 + (rotr32(g, 2) ^ rotr32(g, 13) ^ rotr32(g, 22)) + (g & h ^ g & a ^ h & a) & 4294967295
+    w11 = w11 + (rotr32(w12, 7) ^ rotr32(w12, 18) ^ ushr(w12, 3)) + w4 + (rotr32(w9, 17) ^ rotr32(w9, 19) ^ ushr(w9, 10)) & 4294967295
+    t1 = e + (rotr32(bb, 6) ^ rotr32(bb, 11) ^ rotr32(bb, 25)) + (bb & c ^ (bb ^ 4294967295) & d) + 2361852424 + w11 & 4294967295
+    a = a + t1 & 4294967295
+    e = t1 + (rotr32(f, 2) ^ rotr32(f, 13) ^ rotr32(f, 22)) + (f & g ^ f & h ^ g & h) & 4294967295
+    w12 = w12 + (rotr32(w13, 7) ^ rotr32(w13, 18) ^ ushr(w13, 3)) + w5 + (rotr32(w10, 17) ^ rotr32(w10, 19) ^ ushr(w10, 10)) & 4294967295
+    t1 = d + (rotr32(a, 6) ^ rotr32(a, 11) ^ rotr32(a, 25)) + (a & bb ^ (a ^ 4294967295) & c) + 2428436474 + w12 & 4294967295
+    h = h + t1 & 4294967295
+    d = t1 + (rotr32(e, 2) ^ rotr32(e, 13) ^ rotr32(e, 22)) + (e & f ^ e & g ^ f & g) & 4294967295
+    w13 = w13 + (rotr32(w14, 7) ^ rotr32(w14, 18) ^ ushr(w14, 3)) + w6 + (rotr32(w11, 17) ^ rotr32(w11, 19) ^ ushr(w11, 10)) & 4294967295
+    t1 = c + (rotr32(h, 6) ^ rotr32(h, 11) ^ rotr32(h, 25)) + (h & a ^ (h ^ 4294967295) & bb) + 2756734187 + w13 & 4294967295
+    g = g + t1 & 4294967295
+    c = t1 + (rotr32(d, 2) ^ rotr32(d, 13) ^ rotr32(d, 22)) + (d & e ^ d & f ^ e & f) & 4294967295
+    w14 = w14 + (rotr32(w15, 7) ^ rotr32(w15, 18) ^ ushr(w15, 3)) + w7 + (rotr32(w12, 17) ^ rotr32(w12, 19) ^ ushr(w12, 10)) & 4294967295
+    t1 = bb + (rotr32(g, 6) ^ rotr32(g, 11) ^ rotr32(g, 25)) + (g & h ^ (g ^ 4294967295) & a) + 3204031479 + w14 & 4294967295
+    f = f + t1 & 4294967295
+    bb = t1 + (rotr32(c, 2) ^ rotr32(c, 13) ^ rotr32(c, 22)) + (c & d ^ c & e ^ d & e) & 4294967295
+    w15 = w15 + (rotr32(w0, 7) ^ rotr32(w0, 18) ^ ushr(w0, 3)) + w8 + (rotr32(w13, 17) ^ rotr32(w13, 19) ^ ushr(w13, 10)) & 4294967295
+    t1 = a + (rotr32(f, 6) ^ rotr32(f, 11) ^ rotr32(f, 25)) + (f & g ^ (f ^ 4294967295) & h) + 3329325298 + w15 & 4294967295
+    e = e + t1 & 4294967295
+    a = t1 + (rotr32(bb, 2) ^ rotr32(bb, 13) ^ rotr32(bb, 22)) + (bb & c ^ bb & d ^ c & d) & 4294967295
+    let _ = arr_set(st, 0, arr_get(st, 0) + a & 4294967295)
+    let _ = arr_set(st, 1, arr_get(st, 1) + bb & 4294967295)
+    let _ = arr_set(st, 2, arr_get(st, 2) + c & 4294967295)
+    let _ = arr_set(st, 3, arr_get(st, 3) + d & 4294967295)
+    let _ = arr_set(st, 4, arr_get(st, 4) + e & 4294967295)
+    let _ = arr_set(st, 5, arr_get(st, 5) + f & 4294967295)
+    let _ = arr_set(st, 6, arr_get(st, 6) + g & 4294967295)
+    let _ = arr_set(st, 7, arr_get(st, 7) + h & 4294967295)
+    return 0
+}
+
+fn sha256_hash_buf(b: i64, _k_tbl: i64, _w: i64) -> Str {
+    let orig_len = buf_len(b)
+    let bit_len = orig_len * 8
+    let st = arr_new(8)
+    let _ = arr_push(st, 1779033703)
+    let _ = arr_push(st, 3144134277)
+    let _ = arr_push(st, 1013904242)
+    let _ = arr_push(st, 2773480762)
+    let _ = arr_push(st, 1359893119)
+    let _ = arr_push(st, 2600822924)
+    let _ = arr_push(st, 528734635)
+    let _ = arr_push(st, 1541459225)
+    let full_end = orig_len - orig_len % 64
+    var off = 0
+    while off < full_end {
+        let _ = sha256_compress_block(st, b, off)
+        off = off + 64
+    }
+    let rem = orig_len - full_end
+    var pad_len = 128
+    if rem < 56 {
+        pad_len = 64
+    }
+    let tail = buf_new(128)
+    let _ = buf_resize(tail, pad_len)
+    if rem > 0 {
+        var j = 0
+        while j < rem {
+            let _ = buf_set(tail, j, buf_get(b, full_end + j))
+            j = j + 1
+        }
+    }
+    let _ = buf_set(tail, rem, 128)
+    let _ = buf_write_u32_be(tail, pad_len - 8, ushr(bit_len, 32) & 4294967295)
+    let _ = buf_write_u32_be(tail, pad_len - 4, bit_len & 4294967295)
+    var toff = 0
+    while toff < pad_len {
+        let _ = sha256_compress_block(st, tail, toff)
+        toff = toff + 64
+    }
+    let _ = buf_free(tail)
+    let out = buf_new(64)
+    var j = 0
+    while j < 8 {
+        let hv = arr_get(st, j)
+        let _ = buf_push_hex_u8(out, ushr(hv, 24) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 16) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 8) & 255)
+        let _ = buf_push_hex_u8(out, hv & 255)
+        j = j + 1
+    }
+    let res = buf_to_str(out, 0, 64)
+    let _ = arr_free(st)
+    let _ = buf_free(out)
+    return res
+}
+
+pub fn tek_sha256sum(args: StrVec) -> i64 {
+    var check_mode = 0
+    var quiet = 0
+    var status_only = 0
+    let files = svec_new()
+    for a in args {
+        if a.eq("-c") == 1 || a.eq("--check") == 1 {
+            check_mode = 1
+        } else if a.eq("--quiet") == 1 {
+            quiet = 1
+        } else if a.eq("--status") == 1 {
+            status_only = 1
+        } else if a.eq("-b") == 1 || a.eq("-t") == 1 {
+            continue
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let k_tbl = sha256_k_table()
+    let w = arr_new(64)
+    let _ = arr_resize(w, 64)
+    var rc = 0
+    if check_mode == 1 {
+        for cf in files {
+            let lines = io_read_lines(cf)
+            for line in lines {
+                let t = line.trim()
+                if t.len() == 0 {
+                    continue
+                }
+                let sp = t.index_of(" ")
+                if sp <= 0 {
+                    continue
+                }
+                let want = t.slice(0, sp).to_lower()
+                var rest = t.slice(sp + 1, t.len())
+                if rest.starts_with(" ") == 1 || rest.starts_with("*") == 1 {
+                    rest = rest.slice(1, rest.len())
+                }
+                let b = buf_read_file(rest)
+                if b == 0 {
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{rest}: FAILED open or read\n")
+                    }
+                    rc = 1
+                    continue
+                }
+                let got = sha256_hash_buf(b, k_tbl, w)
+                let _ = buf_free(b)
+                if got.eq(want) == 1 {
+                    if quiet == 0 && status_only == 0 {
+                        let _ = stdout_write(f"{rest}: OK\n")
+                    }
+                } else {
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{rest}: FAILED\n")
+                    }
+                    rc = 1
+                }
+            }
+        }
+        let _ = stdout_flush()
+        let _ = arr_free(w)
+        let _ = arr_free(k_tbl)
+        return rc
+    }
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"sha256sum: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let hex = sha256_hash_buf(b, k_tbl, w)
+        let _ = buf_free(b)
+        let _ = stdout_write(f"{hex}  {f}\n")
+    }
+    let _ = stdout_flush()
+    let _ = arr_free(w)
+    let _ = arr_free(k_tbl)
+    return rc
+}
+
+fn u64_hl(hi: i64, lo: i64) -> i64 {
+    return hi << 32 | lo & 4294967295
+}
+
+fn rotr64(x: i64, n: i64) -> i64 {
+    return ushr(x, n) | x << 64 - n
+}
+
+fn buf_read_u64_be_tek(b: i64, off: i64) -> i64 {
+    let hi = buf_read_u32_be(b, off)
+    let lo = buf_read_u32_be(b, off + 4)
+    return hi << 32 | lo & 4294967295
+}
+
+fn sha512_k_table() -> i64 {
+    let k = arr_new(80)
+    let _ = arr_push(k, u64_hl(1116352408, 3609767458))
+    let _ = arr_push(k, u64_hl(1899447441, 602891725))
+    let _ = arr_push(k, u64_hl(3049323471, 3964484399))
+    let _ = arr_push(k, u64_hl(3921009573, 2173295548))
+    let _ = arr_push(k, u64_hl(961987163, 4081628472))
+    let _ = arr_push(k, u64_hl(1508970993, 3053834265))
+    let _ = arr_push(k, u64_hl(2453635748, 2937671579))
+    let _ = arr_push(k, u64_hl(2870763221, 3664609560))
+    let _ = arr_push(k, u64_hl(3624381080, 2734883394))
+    let _ = arr_push(k, u64_hl(310598401, 1164996542))
+    let _ = arr_push(k, u64_hl(607225278, 1323610764))
+    let _ = arr_push(k, u64_hl(1426881987, 3590304994))
+    let _ = arr_push(k, u64_hl(1925078388, 4068182383))
+    let _ = arr_push(k, u64_hl(2162078206, 991336113))
+    let _ = arr_push(k, u64_hl(2614888103, 633803317))
+    let _ = arr_push(k, u64_hl(3248222580, 3479774868))
+    let _ = arr_push(k, u64_hl(3835390401, 2666613458))
+    let _ = arr_push(k, u64_hl(4022224774, 944711139))
+    let _ = arr_push(k, u64_hl(264347078, 2341262773))
+    let _ = arr_push(k, u64_hl(604807628, 2007800933))
+    let _ = arr_push(k, u64_hl(770255983, 1495990901))
+    let _ = arr_push(k, u64_hl(1249150122, 1856431235))
+    let _ = arr_push(k, u64_hl(1555081692, 3175218132))
+    let _ = arr_push(k, u64_hl(1996064986, 2198950837))
+    let _ = arr_push(k, u64_hl(2554220882, 3999719339))
+    let _ = arr_push(k, u64_hl(2821834349, 766784016))
+    let _ = arr_push(k, u64_hl(2952996808, 2566594879))
+    let _ = arr_push(k, u64_hl(3210313671, 3203337956))
+    let _ = arr_push(k, u64_hl(3336571891, 1034457026))
+    let _ = arr_push(k, u64_hl(3584528711, 2466948901))
+    let _ = arr_push(k, u64_hl(113926993, 3758326383))
+    let _ = arr_push(k, u64_hl(338241895, 168717936))
+    let _ = arr_push(k, u64_hl(666307205, 1188179964))
+    let _ = arr_push(k, u64_hl(773529912, 1546045734))
+    let _ = arr_push(k, u64_hl(1294757372, 1522805485))
+    let _ = arr_push(k, u64_hl(1396182291, 2643833823))
+    let _ = arr_push(k, u64_hl(1695183700, 2343527390))
+    let _ = arr_push(k, u64_hl(1986661051, 1014477480))
+    let _ = arr_push(k, u64_hl(2177026350, 1206759142))
+    let _ = arr_push(k, u64_hl(2456956037, 344077627))
+    let _ = arr_push(k, u64_hl(2730485921, 1290863460))
+    let _ = arr_push(k, u64_hl(2820302411, 3158454273))
+    let _ = arr_push(k, u64_hl(3259730800, 3505952657))
+    let _ = arr_push(k, u64_hl(3345764771, 106217008))
+    let _ = arr_push(k, u64_hl(3516065817, 3606008344))
+    let _ = arr_push(k, u64_hl(3600352804, 1432725776))
+    let _ = arr_push(k, u64_hl(4094571909, 1467031594))
+    let _ = arr_push(k, u64_hl(275423344, 851169720))
+    let _ = arr_push(k, u64_hl(430227734, 3100823752))
+    let _ = arr_push(k, u64_hl(506948616, 1363258195))
+    let _ = arr_push(k, u64_hl(659060556, 3750685593))
+    let _ = arr_push(k, u64_hl(883997877, 3785050280))
+    let _ = arr_push(k, u64_hl(958139571, 3318307427))
+    let _ = arr_push(k, u64_hl(1322822218, 3812723403))
+    let _ = arr_push(k, u64_hl(1537002063, 2003034995))
+    let _ = arr_push(k, u64_hl(1747873779, 3602036899))
+    let _ = arr_push(k, u64_hl(1955562222, 1575990012))
+    let _ = arr_push(k, u64_hl(2024104815, 1125592928))
+    let _ = arr_push(k, u64_hl(2227730452, 2716904306))
+    let _ = arr_push(k, u64_hl(2361852424, 442776044))
+    let _ = arr_push(k, u64_hl(2428436474, 593698344))
+    let _ = arr_push(k, u64_hl(2756734187, 3733110249))
+    let _ = arr_push(k, u64_hl(3204031479, 2999351573))
+    let _ = arr_push(k, u64_hl(3329325298, 3815920427))
+    let _ = arr_push(k, u64_hl(3391569614, 3928383900))
+    let _ = arr_push(k, u64_hl(3515267271, 566280711))
+    let _ = arr_push(k, u64_hl(3940187606, 3454069534))
+    let _ = arr_push(k, u64_hl(4118630271, 4000239992))
+    let _ = arr_push(k, u64_hl(116418474, 1914138554))
+    let _ = arr_push(k, u64_hl(174292421, 2731055270))
+    let _ = arr_push(k, u64_hl(289380356, 3203993006))
+    let _ = arr_push(k, u64_hl(460393269, 320620315))
+    let _ = arr_push(k, u64_hl(685471733, 587496836))
+    let _ = arr_push(k, u64_hl(852142971, 1086792851))
+    let _ = arr_push(k, u64_hl(1017036298, 365543100))
+    let _ = arr_push(k, u64_hl(1126000580, 2618297676))
+    let _ = arr_push(k, u64_hl(1288033470, 3409855158))
+    let _ = arr_push(k, u64_hl(1501505948, 4234509866))
+    let _ = arr_push(k, u64_hl(1607167915, 987167468))
+    let _ = arr_push(k, u64_hl(1816402316, 1246189591))
+    return k
+}
+
+fn sha512_compress_block(st: i64, blk: i64, off: i64) -> i64 {
+    var w0 = buf_read_u64_be_tek(blk, off + 0)
+    var w1 = buf_read_u64_be_tek(blk, off + 8)
+    var w2 = buf_read_u64_be_tek(blk, off + 16)
+    var w3 = buf_read_u64_be_tek(blk, off + 24)
+    var w4 = buf_read_u64_be_tek(blk, off + 32)
+    var w5 = buf_read_u64_be_tek(blk, off + 40)
+    var w6 = buf_read_u64_be_tek(blk, off + 48)
+    var w7 = buf_read_u64_be_tek(blk, off + 56)
+    var w8 = buf_read_u64_be_tek(blk, off + 64)
+    var w9 = buf_read_u64_be_tek(blk, off + 72)
+    var w10 = buf_read_u64_be_tek(blk, off + 80)
+    var w11 = buf_read_u64_be_tek(blk, off + 88)
+    var w12 = buf_read_u64_be_tek(blk, off + 96)
+    var w13 = buf_read_u64_be_tek(blk, off + 104)
+    var w14 = buf_read_u64_be_tek(blk, off + 112)
+    var w15 = buf_read_u64_be_tek(blk, off + 120)
+    var a = arr_get(st, 0)
+    var bb = arr_get(st, 1)
+    var c = arr_get(st, 2)
+    var d = arr_get(st, 3)
+    var e = arr_get(st, 4)
+    var f = arr_get(st, 5)
+    var g = arr_get(st, 6)
+    var h = arr_get(st, 7)
+    var t1 = 0
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (1116352408 << 32 | 3609767458) + w0
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (1899447441 << 32 | 602891725) + w1
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (3049323471 << 32 | 3964484399) + w2
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (3921009573 << 32 | 2173295548) + w3
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (961987163 << 32 | 4081628472) + w4
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (1508970993 << 32 | 3053834265) + w5
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (2453635748 << 32 | 2937671579) + w6
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (2870763221 << 32 | 3664609560) + w7
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (3624381080 << 32 | 2734883394) + w8
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (310598401 << 32 | 1164996542) + w9
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (607225278 << 32 | 1323610764) + w10
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (1426881987 << 32 | 3590304994) + w11
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (1925078388 << 32 | 4068182383) + w12
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (2162078206 << 32 | 991336113) + w13
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (2614888103 << 32 | 633803317) + w14
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (3248222580 << 32 | 3479774868) + w15
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w0 = w0 + (rotr64(w1, 1) ^ rotr64(w1, 8) ^ ushr(w1, 7)) + w9 + (rotr64(w14, 19) ^ rotr64(w14, 61) ^ ushr(w14, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (3835390401 << 32 | 2666613458) + w0
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w1 = w1 + (rotr64(w2, 1) ^ rotr64(w2, 8) ^ ushr(w2, 7)) + w10 + (rotr64(w15, 19) ^ rotr64(w15, 61) ^ ushr(w15, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (4022224774 << 32 | 944711139) + w1
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w2 = w2 + (rotr64(w3, 1) ^ rotr64(w3, 8) ^ ushr(w3, 7)) + w11 + (rotr64(w0, 19) ^ rotr64(w0, 61) ^ ushr(w0, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (264347078 << 32 | 2341262773) + w2
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w3 = w3 + (rotr64(w4, 1) ^ rotr64(w4, 8) ^ ushr(w4, 7)) + w12 + (rotr64(w1, 19) ^ rotr64(w1, 61) ^ ushr(w1, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (604807628 << 32 | 2007800933) + w3
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w4 = w4 + (rotr64(w5, 1) ^ rotr64(w5, 8) ^ ushr(w5, 7)) + w13 + (rotr64(w2, 19) ^ rotr64(w2, 61) ^ ushr(w2, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (770255983 << 32 | 1495990901) + w4
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w5 = w5 + (rotr64(w6, 1) ^ rotr64(w6, 8) ^ ushr(w6, 7)) + w14 + (rotr64(w3, 19) ^ rotr64(w3, 61) ^ ushr(w3, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (1249150122 << 32 | 1856431235) + w5
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w6 = w6 + (rotr64(w7, 1) ^ rotr64(w7, 8) ^ ushr(w7, 7)) + w15 + (rotr64(w4, 19) ^ rotr64(w4, 61) ^ ushr(w4, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (1555081692 << 32 | 3175218132) + w6
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w7 = w7 + (rotr64(w8, 1) ^ rotr64(w8, 8) ^ ushr(w8, 7)) + w0 + (rotr64(w5, 19) ^ rotr64(w5, 61) ^ ushr(w5, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (1996064986 << 32 | 2198950837) + w7
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w8 = w8 + (rotr64(w9, 1) ^ rotr64(w9, 8) ^ ushr(w9, 7)) + w1 + (rotr64(w6, 19) ^ rotr64(w6, 61) ^ ushr(w6, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (2554220882 << 32 | 3999719339) + w8
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w9 = w9 + (rotr64(w10, 1) ^ rotr64(w10, 8) ^ ushr(w10, 7)) + w2 + (rotr64(w7, 19) ^ rotr64(w7, 61) ^ ushr(w7, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (2821834349 << 32 | 766784016) + w9
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w10 = w10 + (rotr64(w11, 1) ^ rotr64(w11, 8) ^ ushr(w11, 7)) + w3 + (rotr64(w8, 19) ^ rotr64(w8, 61) ^ ushr(w8, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (2952996808 << 32 | 2566594879) + w10
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w11 = w11 + (rotr64(w12, 1) ^ rotr64(w12, 8) ^ ushr(w12, 7)) + w4 + (rotr64(w9, 19) ^ rotr64(w9, 61) ^ ushr(w9, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (3210313671 << 32 | 3203337956) + w11
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w12 = w12 + (rotr64(w13, 1) ^ rotr64(w13, 8) ^ ushr(w13, 7)) + w5 + (rotr64(w10, 19) ^ rotr64(w10, 61) ^ ushr(w10, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (3336571891 << 32 | 1034457026) + w12
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w13 = w13 + (rotr64(w14, 1) ^ rotr64(w14, 8) ^ ushr(w14, 7)) + w6 + (rotr64(w11, 19) ^ rotr64(w11, 61) ^ ushr(w11, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (3584528711 << 32 | 2466948901) + w13
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w14 = w14 + (rotr64(w15, 1) ^ rotr64(w15, 8) ^ ushr(w15, 7)) + w7 + (rotr64(w12, 19) ^ rotr64(w12, 61) ^ ushr(w12, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (113926993 << 32 | 3758326383) + w14
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w15 = w15 + (rotr64(w0, 1) ^ rotr64(w0, 8) ^ ushr(w0, 7)) + w8 + (rotr64(w13, 19) ^ rotr64(w13, 61) ^ ushr(w13, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (338241895 << 32 | 168717936) + w15
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w0 = w0 + (rotr64(w1, 1) ^ rotr64(w1, 8) ^ ushr(w1, 7)) + w9 + (rotr64(w14, 19) ^ rotr64(w14, 61) ^ ushr(w14, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (666307205 << 32 | 1188179964) + w0
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w1 = w1 + (rotr64(w2, 1) ^ rotr64(w2, 8) ^ ushr(w2, 7)) + w10 + (rotr64(w15, 19) ^ rotr64(w15, 61) ^ ushr(w15, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (773529912 << 32 | 1546045734) + w1
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w2 = w2 + (rotr64(w3, 1) ^ rotr64(w3, 8) ^ ushr(w3, 7)) + w11 + (rotr64(w0, 19) ^ rotr64(w0, 61) ^ ushr(w0, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (1294757372 << 32 | 1522805485) + w2
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w3 = w3 + (rotr64(w4, 1) ^ rotr64(w4, 8) ^ ushr(w4, 7)) + w12 + (rotr64(w1, 19) ^ rotr64(w1, 61) ^ ushr(w1, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (1396182291 << 32 | 2643833823) + w3
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w4 = w4 + (rotr64(w5, 1) ^ rotr64(w5, 8) ^ ushr(w5, 7)) + w13 + (rotr64(w2, 19) ^ rotr64(w2, 61) ^ ushr(w2, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (1695183700 << 32 | 2343527390) + w4
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w5 = w5 + (rotr64(w6, 1) ^ rotr64(w6, 8) ^ ushr(w6, 7)) + w14 + (rotr64(w3, 19) ^ rotr64(w3, 61) ^ ushr(w3, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (1986661051 << 32 | 1014477480) + w5
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w6 = w6 + (rotr64(w7, 1) ^ rotr64(w7, 8) ^ ushr(w7, 7)) + w15 + (rotr64(w4, 19) ^ rotr64(w4, 61) ^ ushr(w4, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (2177026350 << 32 | 1206759142) + w6
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w7 = w7 + (rotr64(w8, 1) ^ rotr64(w8, 8) ^ ushr(w8, 7)) + w0 + (rotr64(w5, 19) ^ rotr64(w5, 61) ^ ushr(w5, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (2456956037 << 32 | 344077627) + w7
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w8 = w8 + (rotr64(w9, 1) ^ rotr64(w9, 8) ^ ushr(w9, 7)) + w1 + (rotr64(w6, 19) ^ rotr64(w6, 61) ^ ushr(w6, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (2730485921 << 32 | 1290863460) + w8
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w9 = w9 + (rotr64(w10, 1) ^ rotr64(w10, 8) ^ ushr(w10, 7)) + w2 + (rotr64(w7, 19) ^ rotr64(w7, 61) ^ ushr(w7, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (2820302411 << 32 | 3158454273) + w9
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w10 = w10 + (rotr64(w11, 1) ^ rotr64(w11, 8) ^ ushr(w11, 7)) + w3 + (rotr64(w8, 19) ^ rotr64(w8, 61) ^ ushr(w8, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (3259730800 << 32 | 3505952657) + w10
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w11 = w11 + (rotr64(w12, 1) ^ rotr64(w12, 8) ^ ushr(w12, 7)) + w4 + (rotr64(w9, 19) ^ rotr64(w9, 61) ^ ushr(w9, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (3345764771 << 32 | 106217008) + w11
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w12 = w12 + (rotr64(w13, 1) ^ rotr64(w13, 8) ^ ushr(w13, 7)) + w5 + (rotr64(w10, 19) ^ rotr64(w10, 61) ^ ushr(w10, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (3516065817 << 32 | 3606008344) + w12
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w13 = w13 + (rotr64(w14, 1) ^ rotr64(w14, 8) ^ ushr(w14, 7)) + w6 + (rotr64(w11, 19) ^ rotr64(w11, 61) ^ ushr(w11, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (3600352804 << 32 | 1432725776) + w13
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w14 = w14 + (rotr64(w15, 1) ^ rotr64(w15, 8) ^ ushr(w15, 7)) + w7 + (rotr64(w12, 19) ^ rotr64(w12, 61) ^ ushr(w12, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (4094571909 << 32 | 1467031594) + w14
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w15 = w15 + (rotr64(w0, 1) ^ rotr64(w0, 8) ^ ushr(w0, 7)) + w8 + (rotr64(w13, 19) ^ rotr64(w13, 61) ^ ushr(w13, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (275423344 << 32 | 851169720) + w15
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w0 = w0 + (rotr64(w1, 1) ^ rotr64(w1, 8) ^ ushr(w1, 7)) + w9 + (rotr64(w14, 19) ^ rotr64(w14, 61) ^ ushr(w14, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (430227734 << 32 | 3100823752) + w0
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w1 = w1 + (rotr64(w2, 1) ^ rotr64(w2, 8) ^ ushr(w2, 7)) + w10 + (rotr64(w15, 19) ^ rotr64(w15, 61) ^ ushr(w15, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (506948616 << 32 | 1363258195) + w1
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w2 = w2 + (rotr64(w3, 1) ^ rotr64(w3, 8) ^ ushr(w3, 7)) + w11 + (rotr64(w0, 19) ^ rotr64(w0, 61) ^ ushr(w0, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (659060556 << 32 | 3750685593) + w2
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w3 = w3 + (rotr64(w4, 1) ^ rotr64(w4, 8) ^ ushr(w4, 7)) + w12 + (rotr64(w1, 19) ^ rotr64(w1, 61) ^ ushr(w1, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (883997877 << 32 | 3785050280) + w3
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w4 = w4 + (rotr64(w5, 1) ^ rotr64(w5, 8) ^ ushr(w5, 7)) + w13 + (rotr64(w2, 19) ^ rotr64(w2, 61) ^ ushr(w2, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (958139571 << 32 | 3318307427) + w4
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w5 = w5 + (rotr64(w6, 1) ^ rotr64(w6, 8) ^ ushr(w6, 7)) + w14 + (rotr64(w3, 19) ^ rotr64(w3, 61) ^ ushr(w3, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (1322822218 << 32 | 3812723403) + w5
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w6 = w6 + (rotr64(w7, 1) ^ rotr64(w7, 8) ^ ushr(w7, 7)) + w15 + (rotr64(w4, 19) ^ rotr64(w4, 61) ^ ushr(w4, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (1537002063 << 32 | 2003034995) + w6
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w7 = w7 + (rotr64(w8, 1) ^ rotr64(w8, 8) ^ ushr(w8, 7)) + w0 + (rotr64(w5, 19) ^ rotr64(w5, 61) ^ ushr(w5, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (1747873779 << 32 | 3602036899) + w7
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w8 = w8 + (rotr64(w9, 1) ^ rotr64(w9, 8) ^ ushr(w9, 7)) + w1 + (rotr64(w6, 19) ^ rotr64(w6, 61) ^ ushr(w6, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (1955562222 << 32 | 1575990012) + w8
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w9 = w9 + (rotr64(w10, 1) ^ rotr64(w10, 8) ^ ushr(w10, 7)) + w2 + (rotr64(w7, 19) ^ rotr64(w7, 61) ^ ushr(w7, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (2024104815 << 32 | 1125592928) + w9
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w10 = w10 + (rotr64(w11, 1) ^ rotr64(w11, 8) ^ ushr(w11, 7)) + w3 + (rotr64(w8, 19) ^ rotr64(w8, 61) ^ ushr(w8, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (2227730452 << 32 | 2716904306) + w10
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w11 = w11 + (rotr64(w12, 1) ^ rotr64(w12, 8) ^ ushr(w12, 7)) + w4 + (rotr64(w9, 19) ^ rotr64(w9, 61) ^ ushr(w9, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (2361852424 << 32 | 442776044) + w11
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w12 = w12 + (rotr64(w13, 1) ^ rotr64(w13, 8) ^ ushr(w13, 7)) + w5 + (rotr64(w10, 19) ^ rotr64(w10, 61) ^ ushr(w10, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (2428436474 << 32 | 593698344) + w12
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w13 = w13 + (rotr64(w14, 1) ^ rotr64(w14, 8) ^ ushr(w14, 7)) + w6 + (rotr64(w11, 19) ^ rotr64(w11, 61) ^ ushr(w11, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (2756734187 << 32 | 3733110249) + w13
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w14 = w14 + (rotr64(w15, 1) ^ rotr64(w15, 8) ^ ushr(w15, 7)) + w7 + (rotr64(w12, 19) ^ rotr64(w12, 61) ^ ushr(w12, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (3204031479 << 32 | 2999351573) + w14
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w15 = w15 + (rotr64(w0, 1) ^ rotr64(w0, 8) ^ ushr(w0, 7)) + w8 + (rotr64(w13, 19) ^ rotr64(w13, 61) ^ ushr(w13, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (3329325298 << 32 | 3815920427) + w15
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w0 = w0 + (rotr64(w1, 1) ^ rotr64(w1, 8) ^ ushr(w1, 7)) + w9 + (rotr64(w14, 19) ^ rotr64(w14, 61) ^ ushr(w14, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (3391569614 << 32 | 3928383900) + w0
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w1 = w1 + (rotr64(w2, 1) ^ rotr64(w2, 8) ^ ushr(w2, 7)) + w10 + (rotr64(w15, 19) ^ rotr64(w15, 61) ^ ushr(w15, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (3515267271 << 32 | 566280711) + w1
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w2 = w2 + (rotr64(w3, 1) ^ rotr64(w3, 8) ^ ushr(w3, 7)) + w11 + (rotr64(w0, 19) ^ rotr64(w0, 61) ^ ushr(w0, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (3940187606 << 32 | 3454069534) + w2
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w3 = w3 + (rotr64(w4, 1) ^ rotr64(w4, 8) ^ ushr(w4, 7)) + w12 + (rotr64(w1, 19) ^ rotr64(w1, 61) ^ ushr(w1, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (4118630271 << 32 | 4000239992) + w3
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w4 = w4 + (rotr64(w5, 1) ^ rotr64(w5, 8) ^ ushr(w5, 7)) + w13 + (rotr64(w2, 19) ^ rotr64(w2, 61) ^ ushr(w2, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (116418474 << 32 | 1914138554) + w4
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w5 = w5 + (rotr64(w6, 1) ^ rotr64(w6, 8) ^ ushr(w6, 7)) + w14 + (rotr64(w3, 19) ^ rotr64(w3, 61) ^ ushr(w3, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (174292421 << 32 | 2731055270) + w5
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w6 = w6 + (rotr64(w7, 1) ^ rotr64(w7, 8) ^ ushr(w7, 7)) + w15 + (rotr64(w4, 19) ^ rotr64(w4, 61) ^ ushr(w4, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (289380356 << 32 | 3203993006) + w6
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w7 = w7 + (rotr64(w8, 1) ^ rotr64(w8, 8) ^ ushr(w8, 7)) + w0 + (rotr64(w5, 19) ^ rotr64(w5, 61) ^ ushr(w5, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (460393269 << 32 | 320620315) + w7
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    w8 = w8 + (rotr64(w9, 1) ^ rotr64(w9, 8) ^ ushr(w9, 7)) + w1 + (rotr64(w6, 19) ^ rotr64(w6, 61) ^ ushr(w6, 6))
+    t1 = h + (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) + (e & f ^ (e ^ -1) & g) + (685471733 << 32 | 587496836) + w8
+    d = d + t1
+    h = t1 + (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) + (a & bb ^ a & c ^ bb & c)
+    w9 = w9 + (rotr64(w10, 1) ^ rotr64(w10, 8) ^ ushr(w10, 7)) + w2 + (rotr64(w7, 19) ^ rotr64(w7, 61) ^ ushr(w7, 6))
+    t1 = g + (rotr64(d, 14) ^ rotr64(d, 18) ^ rotr64(d, 41)) + (d & e ^ (d ^ -1) & f) + (852142971 << 32 | 1086792851) + w9
+    c = c + t1
+    g = t1 + (rotr64(h, 28) ^ rotr64(h, 34) ^ rotr64(h, 39)) + (h & a ^ h & bb ^ a & bb)
+    w10 = w10 + (rotr64(w11, 1) ^ rotr64(w11, 8) ^ ushr(w11, 7)) + w3 + (rotr64(w8, 19) ^ rotr64(w8, 61) ^ ushr(w8, 6))
+    t1 = f + (rotr64(c, 14) ^ rotr64(c, 18) ^ rotr64(c, 41)) + (c & d ^ (c ^ -1) & e) + (1017036298 << 32 | 365543100) + w10
+    bb = bb + t1
+    f = t1 + (rotr64(g, 28) ^ rotr64(g, 34) ^ rotr64(g, 39)) + (g & h ^ g & a ^ h & a)
+    w11 = w11 + (rotr64(w12, 1) ^ rotr64(w12, 8) ^ ushr(w12, 7)) + w4 + (rotr64(w9, 19) ^ rotr64(w9, 61) ^ ushr(w9, 6))
+    t1 = e + (rotr64(bb, 14) ^ rotr64(bb, 18) ^ rotr64(bb, 41)) + (bb & c ^ (bb ^ -1) & d) + (1126000580 << 32 | 2618297676) + w11
+    a = a + t1
+    e = t1 + (rotr64(f, 28) ^ rotr64(f, 34) ^ rotr64(f, 39)) + (f & g ^ f & h ^ g & h)
+    w12 = w12 + (rotr64(w13, 1) ^ rotr64(w13, 8) ^ ushr(w13, 7)) + w5 + (rotr64(w10, 19) ^ rotr64(w10, 61) ^ ushr(w10, 6))
+    t1 = d + (rotr64(a, 14) ^ rotr64(a, 18) ^ rotr64(a, 41)) + (a & bb ^ (a ^ -1) & c) + (1288033470 << 32 | 3409855158) + w12
+    h = h + t1
+    d = t1 + (rotr64(e, 28) ^ rotr64(e, 34) ^ rotr64(e, 39)) + (e & f ^ e & g ^ f & g)
+    w13 = w13 + (rotr64(w14, 1) ^ rotr64(w14, 8) ^ ushr(w14, 7)) + w6 + (rotr64(w11, 19) ^ rotr64(w11, 61) ^ ushr(w11, 6))
+    t1 = c + (rotr64(h, 14) ^ rotr64(h, 18) ^ rotr64(h, 41)) + (h & a ^ (h ^ -1) & bb) + (1501505948 << 32 | 4234509866) + w13
+    g = g + t1
+    c = t1 + (rotr64(d, 28) ^ rotr64(d, 34) ^ rotr64(d, 39)) + (d & e ^ d & f ^ e & f)
+    w14 = w14 + (rotr64(w15, 1) ^ rotr64(w15, 8) ^ ushr(w15, 7)) + w7 + (rotr64(w12, 19) ^ rotr64(w12, 61) ^ ushr(w12, 6))
+    t1 = bb + (rotr64(g, 14) ^ rotr64(g, 18) ^ rotr64(g, 41)) + (g & h ^ (g ^ -1) & a) + (1607167915 << 32 | 987167468) + w14
+    f = f + t1
+    bb = t1 + (rotr64(c, 28) ^ rotr64(c, 34) ^ rotr64(c, 39)) + (c & d ^ c & e ^ d & e)
+    w15 = w15 + (rotr64(w0, 1) ^ rotr64(w0, 8) ^ ushr(w0, 7)) + w8 + (rotr64(w13, 19) ^ rotr64(w13, 61) ^ ushr(w13, 6))
+    t1 = a + (rotr64(f, 14) ^ rotr64(f, 18) ^ rotr64(f, 41)) + (f & g ^ (f ^ -1) & h) + (1816402316 << 32 | 1246189591) + w15
+    e = e + t1
+    a = t1 + (rotr64(bb, 28) ^ rotr64(bb, 34) ^ rotr64(bb, 39)) + (bb & c ^ bb & d ^ c & d)
+    let _ = arr_set(st, 0, arr_get(st, 0) + a)
+    let _ = arr_set(st, 1, arr_get(st, 1) + bb)
+    let _ = arr_set(st, 2, arr_get(st, 2) + c)
+    let _ = arr_set(st, 3, arr_get(st, 3) + d)
+    let _ = arr_set(st, 4, arr_get(st, 4) + e)
+    let _ = arr_set(st, 5, arr_get(st, 5) + f)
+    let _ = arr_set(st, 6, arr_get(st, 6) + g)
+    let _ = arr_set(st, 7, arr_get(st, 7) + h)
+    return 0
+}
+
+fn sha512_hash_buf(b: i64, _k_tbl: i64, _w: i64) -> Str {
+    let orig_len = buf_len(b)
+    let bit_len = orig_len * 8
+    let st = arr_new(8)
+    let _ = arr_push(st, u64_hl(1779033703, 4089235720))
+    let _ = arr_push(st, u64_hl(3144134277, 2227873595))
+    let _ = arr_push(st, u64_hl(1013904242, 4271175723))
+    let _ = arr_push(st, u64_hl(2773480762, 1595750129))
+    let _ = arr_push(st, u64_hl(1359893119, 2917565137))
+    let _ = arr_push(st, u64_hl(2600822924, 725511199))
+    let _ = arr_push(st, u64_hl(528734635, 4215389547))
+    let _ = arr_push(st, u64_hl(1541459225, 327033209))
+    let full_end = orig_len - orig_len % 128
+    var off = 0
+    while off < full_end {
+        let _ = sha512_compress_block(st, b, off)
+        off = off + 128
+    }
+    let rem = orig_len - full_end
+    var pad_len = 256
+    if rem < 112 {
+        pad_len = 128
+    }
+    let tail = buf_new(256)
+    let _ = buf_resize(tail, pad_len)
+    var j = 0
+    while j < rem {
+        let _ = buf_set(tail, j, buf_get(b, full_end + j))
+        j = j + 1
+    }
+    let _ = buf_set(tail, rem, 128)
+    let _ = buf_write_u32_be(tail, pad_len - 8, ushr(bit_len, 32) & 4294967295)
+    let _ = buf_write_u32_be(tail, pad_len - 4, bit_len & 4294967295)
+    var toff = 0
+    while toff < pad_len {
+        let _ = sha512_compress_block(st, tail, toff)
+        toff = toff + 128
+    }
+    let _ = buf_free(tail)
+    let out = buf_new(128)
+    var k = 0
+    while k < 8 {
+        let hv = arr_get(st, k)
+        let _ = buf_push_hex_u8(out, ushr(hv, 56) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 48) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 40) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 32) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 24) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 16) & 255)
+        let _ = buf_push_hex_u8(out, ushr(hv, 8) & 255)
+        let _ = buf_push_hex_u8(out, hv & 255)
+        k = k + 1
+    }
+    let res = buf_to_str(out, 0, 128)
+    let _ = arr_free(st)
+    let _ = buf_free(out)
+    return res
+}
+
+pub fn tek_sha512sum(args: StrVec) -> i64 {
+    var check_mode = 0
+    var quiet = 0
+    var status_only = 0
+    let files = svec_new()
+    for a in args {
+        if a.eq("-c") == 1 || a.eq("--check") == 1 {
+            check_mode = 1
+        } else if a.eq("--quiet") == 1 {
+            quiet = 1
+        } else if a.eq("--status") == 1 {
+            status_only = 1
+        } else if a.eq("-b") == 1 || a.eq("-t") == 1 {
+            continue
+        } else {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() == 0 {
+        let _ = files.push("-")
+    }
+    let k_tbl = sha512_k_table()
+    let w = arr_new(80)
+    let _ = arr_resize(w, 80)
+    var rc = 0
+    if check_mode == 1 {
+        for cf in files {
+            let lines = io_read_lines(cf)
+            for line in lines {
+                let t = line.trim()
+                if t.len() == 0 {
+                    continue
+                }
+                let sp = t.index_of(" ")
+                if sp <= 0 {
+                    continue
+                }
+                let want = t.slice(0, sp).to_lower()
+                var rest = t.slice(sp + 1, t.len())
+                if rest.starts_with(" ") == 1 || rest.starts_with("*") == 1 {
+                    rest = rest.slice(1, rest.len())
+                }
+                let b = buf_read_file(rest)
+                if b == 0 {
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{rest}: FAILED open or read\n")
+                    }
+                    rc = 1
+                    continue
+                }
+                let got = sha512_hash_buf(b, k_tbl, w)
+                let _ = buf_free(b)
+                if got.eq(want) == 1 {
+                    if quiet == 0 && status_only == 0 {
+                        let _ = stdout_write(f"{rest}: OK\n")
+                    }
+                } else {
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{rest}: FAILED\n")
+                    }
+                    rc = 1
+                }
+            }
+        }
+        let _ = stdout_flush()
+        let _ = arr_free(w)
+        let _ = arr_free(k_tbl)
+        return rc
+    }
+    for f in files {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"sha512sum: {f}: No such file or directory")
+            rc = 1
+            continue
+        }
+        let hex = sha512_hash_buf(b, k_tbl, w)
+        let _ = buf_free(b)
+        let _ = stdout_write(f"{hex}  {f}\n")
+    }
+    let _ = stdout_flush()
+    let _ = arr_free(w)
+    let _ = arr_free(k_tbl)
+    return rc
+}
+
+fn test_eval_slice(toks: StrVec, start: i64, end: i64) -> i64 {
+    let n = end - start
+    if n <= 0 {
+        return 0
+    }
+    var depth = 0
+    var i = start
+    while i < end {
+        let t = toks.get(i)
+        if t.eq("(") == 1 {
+            depth = depth + 1
+        } else if t.eq(")") == 1 {
+            depth = depth - 1
+        } else if depth == 0 && t.eq("-o") == 1 && i > start && i + 1 < end {
+            if test_eval_slice(toks, start, i) == 1 {
+                return 1
+            }
+            return test_eval_slice(toks, i + 1, end)
+        }
+        i = i + 1
+    }
+    depth = 0
+    i = start
+    while i < end {
+        let t = toks.get(i)
+        if t.eq("(") == 1 {
+            depth = depth + 1
+        } else if t.eq(")") == 1 {
+            depth = depth - 1
+        } else if depth == 0 && t.eq("-a") == 1 && i > start && i + 1 < end {
+            if test_eval_slice(toks, start, i) == 0 {
+                return 0
+            }
+            return test_eval_slice(toks, i + 1, end)
+        }
+        i = i + 1
+    }
+    if n >= 3 && toks.get(start).eq("(") == 1 && toks.get(end - 1).eq(")") == 1 {
+        return test_eval_slice(toks, start + 1, end - 1)
+    }
+    if toks.get(start).eq("!") == 1 && n >= 2 {
+        if test_eval_slice(toks, start + 1, end) == 1 {
+            return 0
+        }
+        return 1
+    }
+    if n == 1 {
+        if toks.get(start).len() > 0 {
+            return 1
+        }
+        return 0
+    }
+    if n == 2 {
+        let op = toks.get(start)
+        let arg = toks.get(start + 1)
+        if op.eq("-z") == 1 {
+            if arg.len() == 0 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-n") == 1 {
+            if arg.len() > 0 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-e") == 1 {
+            if fs_exists_str(arg) == 1 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-f") == 1 {
+            if fs_stat_is_file(arg) == 1 {
+                return 1
+            }
+            if fs_stat_is_symlink(arg) == 1 {
+                let r = fs_realpath(arg)
+                if r.len() > 0 && fs_stat_is_file(r) == 1 {
+                    return 1
+                }
+                return 0
+            }
+            return 0
+        }
+        if op.eq("-d") == 1 {
+            if fs_stat_is_dir(arg) == 1 {
+                return 1
+            }
+            if fs_stat_is_symlink(arg) == 1 {
+                let r = fs_realpath(arg)
+                if r.len() > 0 && fs_stat_is_dir(r) == 1 {
+                    return 1
+                }
+                return 0
+            }
+            return 0
+        }
+        if op.eq("-L") == 1 || op.eq("-h") == 1 {
+            if fs_stat_is_symlink(arg) == 1 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-s") == 1 {
+            if fs_stat_size(arg) > 0 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-r") == 1 {
+            let m = fs_stat_mode(arg)
+            if m >= 0 && m & 292 != 0 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-w") == 1 {
+            let m = fs_stat_mode(arg)
+            if m >= 0 && m & 146 != 0 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-x") == 1 {
+            let m = fs_stat_mode(arg)
+            if m >= 0 && m & 73 != 0 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-t") == 1 {
+            let fd = arg.to_i64(-1)
+            if fd >= 0 {
+                let p = fs_readlink(f"/proc/self/fd/{fd}")
+                if p.starts_with("/dev/pts/") == 1 || p.starts_with("/dev/tty") == 1 {
+                    return 1
+                }
+            }
+            return 0
+        }
+        return 0
+    }
+    if n == 3 {
+        let lhs = toks.get(start)
+        let op = toks.get(start + 1)
+        let rhs = toks.get(start + 2)
+        if op.eq("=") == 1 || op.eq("==") == 1 {
+            if lhs.eq(rhs) == 1 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("!=") == 1 {
+            if lhs.eq(rhs) == 0 {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-eq") == 1 {
+            if lhs.to_i64(0) == rhs.to_i64(0) {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-ne") == 1 {
+            if lhs.to_i64(0) != rhs.to_i64(0) {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-lt") == 1 {
+            if lhs.to_i64(0) < rhs.to_i64(0) {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-le") == 1 {
+            if lhs.to_i64(0) <= rhs.to_i64(0) {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-gt") == 1 {
+            if lhs.to_i64(0) > rhs.to_i64(0) {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-ge") == 1 {
+            if lhs.to_i64(0) >= rhs.to_i64(0) {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-nt") == 1 {
+            if fs_stat_mtime(lhs) > fs_stat_mtime(rhs) {
+                return 1
+            }
+            return 0
+        }
+        if op.eq("-ot") == 1 {
+            if fs_stat_mtime(lhs) < fs_stat_mtime(rhs) {
+                return 1
+            }
+            return 0
+        }
+    }
+    return 0
+}
+
+pub fn tek_test(is_bracket: i64, args: StrVec) -> i64 {
+    var end = args.len()
+    if is_bracket == 1 {
+        if end == 0 || args.get(end - 1).eq("]") == 0 {
+            let _ = eprint_str("[: missing `]`")
+            return 2
+        }
+        end = end - 1
+    }
+    if test_eval_slice(args, 0, end) == 1 {
+        return 0
+    }
+    return 1
+}
+
+fn expr_is_int(s: Str) -> i64 {
+    if s.len() == 0 {
+        return 0
+    }
+    var i = 0
+    if s.byte_at(0) == 45 {
+        if s.len() == 1 {
+            return 0
+        }
+        i = 1
+    }
+    while i < s.len() {
+        let c = s.byte_at(i)
+        if c < 48 || c > 57 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn expr_truthy(s: Str) -> i64 {
+    if s.len() == 0 || s.eq("0") == 1 {
+        return 0
+    }
+    return 1
+}
+
+fn expr_parse_or(toks: StrVec, pos: i64) -> Str {
+    let lhs = expr_parse_and(toks, pos)
+    let p = arr_get(pos, 0)
+    if p < toks.len() && toks.get(p).eq("|") == 1 {
+        let _ = arr_set(pos, 0, p + 1)
+        let rhs = expr_parse_or(toks, pos)
+        if expr_truthy(lhs) == 1 {
+            return lhs
+        }
+        return rhs
+    }
+    return lhs
+}
+
+fn expr_parse_and(toks: StrVec, pos: i64) -> Str {
+    let lhs = expr_parse_cmp(toks, pos)
+    let p = arr_get(pos, 0)
+    if p < toks.len() && toks.get(p).eq("&") == 1 {
+        let _ = arr_set(pos, 0, p + 1)
+        let rhs = expr_parse_and(toks, pos)
+        if expr_truthy(lhs) == 1 && expr_truthy(rhs) == 1 {
+            return lhs
+        }
+        return "0"
+    }
+    return lhs
+}
+
+fn expr_parse_cmp(toks: StrVec, pos: i64) -> Str {
+    var lhs = expr_parse_add(toks, pos)
+    while arr_get(pos, 0) < toks.len() {
+        let op = toks.get(arr_get(pos, 0))
+        if op.eq("=") == 1 || op.eq("!=") == 1 || op.eq("<") == 1 || op.eq("<=") == 1 || op.eq(">") == 1 || op.eq(">=") == 1 {
+            let _ = arr_set(pos, 0, arr_get(pos, 0) + 1)
+            let rhs = expr_parse_add(toks, pos)
+            var res = 0
+            if expr_is_int(lhs) == 1 && expr_is_int(rhs) == 1 {
+                let a = lhs.to_i64(0)
+                let b = rhs.to_i64(0)
+                if op.eq("=") == 1 {
+                    if a == b {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq("!=") == 1 {
+                    if a != b {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq("<") == 1 {
+                    if a < b {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq("<=") == 1 {
+                    if a <= b {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq(">") == 1 {
+                    if a > b {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else {
+                    if a >= b {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                }
+            } else {
+                let b1 = buf_from_str(lhs)
+                let b2 = buf_from_str(rhs)
+                let l1 = buf_len(b1)
+                let l2 = buf_len(b2)
+                var ml = l1
+                if l2 < ml {
+                    ml = l2
+                }
+                var c = buf_cmp(b1, 0, b2, 0, ml)
+                if c == 0 {
+                    c = l1 - l2
+                }
+                let _ = buf_free(b1)
+                let _ = buf_free(b2)
+                if op.eq("=") == 1 {
+                    if c == 0 {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq("!=") == 1 {
+                    if c != 0 {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq("<") == 1 {
+                    if c < 0 {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq("<=") == 1 {
+                    if c <= 0 {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else if op.eq(">") == 1 {
+                    if c > 0 {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                } else {
+                    if c >= 0 {
+                        res = 1
+                    } else {
+                        res = 0
+                    }
+                }
+            }
+            lhs = f"{res}"
+        } else {
+            break
+        }
+    }
+    return lhs
+}
+
+fn expr_parse_add(toks: StrVec, pos: i64) -> Str {
+    var lhs = expr_parse_mul(toks, pos)
+    while arr_get(pos, 0) < toks.len() {
+        let op = toks.get(arr_get(pos, 0))
+        if op.eq("+") == 1 || op.eq("-") == 1 {
+            let _ = arr_set(pos, 0, arr_get(pos, 0) + 1)
+            let rhs = expr_parse_mul(toks, pos)
+            let a = lhs.to_i64(0)
+            let b = rhs.to_i64(0)
+            if op.eq("+") == 1 {
+                lhs = f"{a + b}"
+            } else {
+                lhs = f"{a - b}"
+            }
+        } else {
+            break
+        }
+    }
+    return lhs
+}
+
+fn expr_parse_mul(toks: StrVec, pos: i64) -> Str {
+    var lhs = expr_parse_atom(toks, pos)
+    while arr_get(pos, 0) < toks.len() {
+        let op = toks.get(arr_get(pos, 0))
+        if op.eq("*") == 1 || op.eq("/") == 1 || op.eq("%") == 1 {
+            let _ = arr_set(pos, 0, arr_get(pos, 0) + 1)
+            let rhs = expr_parse_atom(toks, pos)
+            let a = lhs.to_i64(0)
+            let b = rhs.to_i64(0)
+            if op.eq("*") == 1 {
+                lhs = f"{a * b}"
+            } else if b == 0 {
+                let _ = eprint_str("expr: division by zero")
+                let _ = arr_set(pos, 1, 2)
+                return "0"
+            } else if op.eq("/") == 1 {
+                lhs = f"{a / b}"
+            } else {
+                lhs = f"{a % b}"
+            }
+        } else {
+            break
+        }
+    }
+    return lhs
+}
+
+fn expr_parse_atom(toks: StrVec, pos: i64) -> Str {
+    let p = arr_get(pos, 0)
+    if p >= toks.len() {
+        let _ = arr_set(pos, 1, 2)
+        return ""
+    }
+    let t = toks.get(p)
+    let _ = arr_set(pos, 0, p + 1)
+    if t.eq("(") == 1 {
+        let v = expr_parse_or(toks, pos)
+        if arr_get(pos, 0) < toks.len() && toks.get(arr_get(pos, 0)).eq(")") == 1 {
+            let _ = arr_set(pos, 0, arr_get(pos, 0) + 1)
+        }
+        return v
+    }
+    if t.eq("length") == 1 && arr_get(pos, 0) < toks.len() {
+        let s = expr_parse_atom(toks, pos)
+        return f"{s.len()}"
+    }
+    if t.eq("substr") == 1 && arr_get(pos, 0) + 2 < toks.len() {
+        let s = expr_parse_atom(toks, pos)
+        let st = expr_parse_atom(toks, pos).to_i64(1) - 1
+        let ln = expr_parse_atom(toks, pos).to_i64(0)
+        if st < 0 || st >= s.len() || ln <= 0 {
+            return ""
+        }
+        var en = st + ln
+        if en > s.len() {
+            en = s.len()
+        }
+        return s.slice(st, en)
+    }
+    if t.eq("index") == 1 && arr_get(pos, 0) + 1 < toks.len() {
+        let s = expr_parse_atom(toks, pos)
+        let chars = expr_parse_atom(toks, pos)
+        var i = 0
+        while i < s.len() {
+            let ch = s.slice(i, i + 1)
+            if chars.contains(ch) == 1 {
+                return f"{i + 1}"
+            }
+            i = i + 1
+        }
+        return "0"
+    }
+    return t
+}
+
+pub fn tek_expr(args: StrVec) -> i64 {
+    if args.len() == 0 {
+        let _ = eprint_str("expr: missing operand")
+        return 2
+    }
+    let pos = arr_new(2)
+    let _ = arr_push(pos, 0)
+    let _ = arr_push(pos, 0)
+    let res = expr_parse_or(args, pos)
+    let err = arr_get(pos, 1)
+    let _ = arr_free(pos)
+    if err != 0 {
+        return err
+    }
+    let _ = stdout_write(f"{res}\n")
+    let _ = stdout_flush()
+    if expr_truthy(res) == 1 {
+        return 0
+    }
+    return 1
+}
+
+pub fn pad2(v: i64) -> Str {
+    if v < 10 && v >= 0 {
+        return f"0{v}"
+    }
+    return f"{v}"
+}
+
+pub fn pad4(v: i64) -> Str {
+    if v < 10 {
+        return f"000{v}"
+    }
+    if v < 100 {
+        return f"00{v}"
+    }
+    if v < 1000 {
+        return f"0{v}"
+    }
+    return f"{v}"
+}
+
+fn weekday_abbr(w: i64) -> Str {
+    if w == 0 {
+        return "Sun"
+    }
+    if w == 1 {
+        return "Mon"
+    }
+    if w == 2 {
+        return "Tue"
+    }
+    if w == 3 {
+        return "Wed"
+    }
+    if w == 4 {
+        return "Thu"
+    }
+    if w == 5 {
+        return "Fri"
+    }
+    return "Sat"
+}
+
+fn month_abbr(m: i64) -> Str {
+    if m == 1 {
+        return "Jan"
+    }
+    if m == 2 {
+        return "Feb"
+    }
+    if m == 3 {
+        return "Mar"
+    }
+    if m == 4 {
+        return "Apr"
+    }
+    if m == 5 {
+        return "May"
+    }
+    if m == 6 {
+        return "Jun"
+    }
+    if m == 7 {
+        return "Jul"
+    }
+    if m == 8 {
+        return "Aug"
+    }
+    if m == 9 {
+        return "Sep"
+    }
+    if m == 10 {
+        return "Oct"
+    }
+    if m == 11 {
+        return "Nov"
+    }
+    return "Dec"
+}
+
+pub fn tek_date(args: StrVec) -> i64 {
+    var epoch = unix_time_ms() / 1000
+    var fmt = ""
+    var iso = 0
+    var rfc = 0
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-u") == 1 || a.eq("--utc") == 1 {
+            i = i + 1
+            continue
+        } else if a.eq("-I") == 1 || a.starts_with("-I") == 1 || a.eq("--iso-8601") == 1 {
+            iso = 1
+        } else if a.eq("-R") == 1 || a.eq("--rfc-email") == 1 {
+            rfc = 1
+        } else if a.eq("-d") == 1 && i + 1 < args.len() {
+            i = i + 1
+            let d = args.get(i)
+            if d.starts_with("@") == 1 {
+                epoch = d.slice(1, d.len()).to_i64(0)
+            } else {
+                epoch = d.to_i64(epoch)
+            }
+        } else if a.starts_with("-d@") == 1 {
+            epoch = a.slice(3, a.len()).to_i64(0)
+        } else if a.starts_with("+") == 1 {
+            fmt = a.slice(1, a.len())
+        }
+        i = i + 1
+    }
+    var days = epoch / 86400
+    var sod = epoch % 86400
+    if sod < 0 {
+        sod = sod + 86400
+        days = days - 1
+    }
+    let hh = sod / 3600
+    let mm = sod % 3600 / 60
+    let ss = sod % 60
+    var wday = (days + 4) % 7
+    if wday < 0 {
+        wday = wday + 7
+    }
+    let z = days + 719468
+    var era = (z - 146096) / 146097
+    if z >= 0 {
+        era = z / 146097
+    }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    var y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    var m = mp - 9
+    if mp < 10 {
+        m = mp + 3
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    if fmt.len() == 0 {
+        if iso == 1 {
+            fmt = "%Y-%m-%d"
+        } else if rfc == 1 {
+            fmt = "%a, %d %b %Y %H:%M:%S +0000"
+        } else {
+            fmt = "%a %b %d %H:%M:%S UTC %Y"
+        }
+    }
+    let fb = buf_from_str(fmt)
+    let fn_len = buf_len(fb)
+    let out = buf_new(128)
+    var p = 0
+    while p < fn_len {
+        let ch = buf_get(fb, p)
+        if ch == 37 && p + 1 < fn_len {
+            let sp = buf_get(fb, p + 1)
+            if sp == 89 {
+                let _ = buf_push_str(out, pad4(y))
+            } else if sp == 109 {
+                let _ = buf_push_str(out, pad2(m))
+            } else if sp == 100 {
+                let _ = buf_push_str(out, pad2(d))
+            } else if sp == 72 {
+                let _ = buf_push_str(out, pad2(hh))
+            } else if sp == 77 {
+                let _ = buf_push_str(out, pad2(mm))
+            } else if sp == 83 {
+                let _ = buf_push_str(out, pad2(ss))
+            } else if sp == 115 {
+                let _ = buf_push_i64(out, epoch)
+            } else if sp == 70 {
+                let _ = buf_push_str(out, f"{pad4(y)}-{pad2(m)}-{pad2(d)}")
+            } else if sp == 84 {
+                let _ = buf_push_str(out, f"{pad2(hh)}:{pad2(mm)}:{pad2(ss)}")
+            } else if sp == 97 {
+                let _ = buf_push_str(out, weekday_abbr(wday))
+            } else if sp == 98 {
+                let _ = buf_push_str(out, month_abbr(m))
+            } else if sp == 119 {
+                let _ = buf_push_i64(out, wday)
+            } else if sp == 117 {
+                var u = wday
+                if wday == 0 {
+                    u = 7
+                }
+                let _ = buf_push_i64(out, u)
+            } else if sp == 90 {
+                let _ = buf_push_str(out, "UTC")
+            } else if sp == 110 {
+                let _ = buf_push(out, 10)
+            } else if sp == 116 {
+                let _ = buf_push(out, 9)
+            } else if sp == 37 {
+                let _ = buf_push(out, 37)
+            } else {
+                let _ = buf_push(out, 37)
+                let _ = buf_push(out, sp)
+            }
+            p = p + 2
+        } else {
+            let _ = buf_push(out, ch)
+            p = p + 1
+        }
+    }
+    let _ = buf_push(out, 10)
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = buf_free(fb)
+    return 0
+}
+
+pub fn tek_uname(args: StrVec) -> i64 {
+    var want_s = 0
+    var want_n = 0
+    var want_r = 0
+    var want_v = 0
+    var want_m = 0
+    var want_o = 0
+    var any = 0
+    for a in args {
+        if a.eq("--all") == 1 {
+            want_s = 1
+            want_n = 1
+            want_r = 1
+            want_v = 1
+            want_m = 1
+            want_o = 1
+            any = 1
+        } else if a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 97 {
+                    want_s = 1
+                    want_n = 1
+                    want_r = 1
+                    want_v = 1
+                    want_m = 1
+                    want_o = 1
+                    any = 1
+                } else if c == 115 {
+                    want_s = 1
+                    any = 1
+                } else if c == 110 {
+                    want_n = 1
+                    any = 1
+                } else if c == 114 {
+                    want_r = 1
+                    any = 1
+                } else if c == 118 {
+                    want_v = 1
+                    any = 1
+                } else if c == 109 {
+                    want_m = 1
+                    any = 1
+                } else if c == 111 {
+                    want_o = 1
+                    any = 1
+                }
+                k = k + 1
+            }
+        }
+    }
+    if any == 0 {
+        want_s = 1
+    }
+    let parts = svec_new()
+    if want_s == 1 {
+        var s = fs_read_str("/proc/sys/kernel/ostype").trim()
+        if s.len() == 0 {
+            s = "Linux"
+        }
+        let _ = parts.push(s)
+    }
+    if want_n == 1 {
+        var n = fs_read_str("/proc/sys/kernel/hostname").trim()
+        if n.len() == 0 {
+            n = "localhost"
+        }
+        let _ = parts.push(n)
+    }
+    if want_r == 1 {
+        let _ = parts.push(fs_read_str("/proc/sys/kernel/osrelease").trim())
+    }
+    if want_v == 1 {
+        let _ = parts.push(fs_read_str("/proc/sys/kernel/version").trim())
+    }
+    if want_m == 1 {
+        let _ = parts.push("x86_64")
+    }
+    if want_o == 1 {
+        let _ = parts.push("GNU/Linux")
+    }
+    let _ = stdout_write(f"{parts.join(\" \")}\n")
+    let _ = stdout_flush()
+    return 0
+}
+
+pub fn tek_id(args: StrVec) -> i64 {
+    var only_u = 0
+    var only_g = 0
+    var only_G = 0
+    var use_name = 0
+    for a in args {
+        if a.eq("-u") == 1 {
+            only_u = 1
+        } else if a.eq("-g") == 1 {
+            only_g = 1
+        } else if a.eq("-G") == 1 {
+            only_G = 1
+        } else if a.eq("-n") == 1 {
+            use_name = 1
+        } else if a.eq("-un") == 1 || a.eq("-nu") == 1 {
+            only_u = 1
+            use_name = 1
+        } else if a.eq("-gn") == 1 || a.eq("-ng") == 1 {
+            only_g = 1
+            use_name = 1
+        } else if a.eq("-Gn") == 1 || a.eq("-nG") == 1 {
+            only_G = 1
+            use_name = 1
+        }
+    }
+    let uid = sys_getuid()
+    var uname = sys_username(uid)
+    var gid = uid
+    let pwl = io_read_lines("/etc/passwd")
+    for line in pwl {
+        if line.split_count(":") >= 4 {
+            if line.split_get(":", 2).to_i64(-1) == uid {
+                uname = line.split_get(":", 0)
+                gid = line.split_get(":", 3).to_i64(uid)
+                break
+            }
+        }
+    }
+    let gname = sys_groupname(gid)
+    if only_u == 1 {
+        if use_name == 1 {
+            let _ = stdout_write(f"{uname}\n")
+        } else {
+            let _ = stdout_write(f"{uid}\n")
+        }
+        let _ = stdout_flush()
+        return 0
+    }
+    if only_g == 1 || only_G == 1 {
+        if use_name == 1 {
+            let _ = stdout_write(f"{gname}\n")
+        } else {
+            let _ = stdout_write(f"{gid}\n")
+        }
+        let _ = stdout_flush()
+        return 0
+    }
+    let _ = stdout_write(f"uid={uid}({uname}) gid={gid}({gname}) groups={gid}({gname})\n")
+    let _ = stdout_flush()
+    return 0
+}
+
+fn b64url_decode_to_str(seg: Str) -> Str {
+    let raw = buf_from_str(seg)
+    let n = buf_len(raw)
+    let out = buf_new(n * 3 / 4 + 8)
+    var acc = 0
+    var bits = 0
+    var i = 0
+    while i < n {
+        let c = buf_get(raw, i)
+        var v = -1
+        if c >= 65 && c <= 90 {
+            v = c - 65
+        } else if c >= 97 && c <= 122 {
+            v = c - 71
+        } else if c >= 48 && c <= 57 {
+            v = c + 4
+        } else if c == 45 || c == 43 {
+            v = 62
+        } else if c == 95 || c == 47 {
+            v = 63
+        }
+        if v >= 0 {
+            acc = acc << 6 | v
+            bits = bits + 6
+            if bits >= 8 {
+                bits = bits - 8
+                let _ = buf_push(out, ushr(acc, bits) & 255)
+            }
+        }
+        i = i + 1
+    }
+    let s = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    let _ = buf_free(raw)
+    return s
+}
+
+pub fn tek_jwt(args: StrVec) -> i64 {
+    var tok = ""
+    for a in args {
+        if a.starts_with("-") == 0 {
+            tok = a
+            break
+        }
+    }
+    if tok.len() == 0 {
+        let inp = buf_read_file("-")
+        if inp != 0 {
+            tok = buf_to_str(inp, 0, buf_len(inp)).trim()
+            let _ = buf_free(inp)
+        }
+    }
+    if tok.split_count(".") < 2 {
+        let _ = eprint_str("jwt: invalid token (expected header.payload[.signature])")
+        return 1
+    }
+    let hdr = b64url_decode_to_str(tok.split_get(".", 0))
+    let pay = b64url_decode_to_str(tok.split_get(".", 1))
+    let _ = stdout_write(f"Header:  {hdr}\nPayload: {pay}\n")
+    let exp_pos = pay.index_of("\"exp\"")
+    if exp_pos >= 0 {
+        let colon = pay.slice(exp_pos, pay.len()).index_of(":")
+        if colon > 0 {
+            var p = exp_pos + colon + 1
+            while p < pay.len() && (pay.byte_at(p) == 32 || pay.byte_at(p) == 9) {
+                p = p + 1
+            }
+            var e = p
+            while e < pay.len() && pay.byte_at(e) >= 48 && pay.byte_at(e) <= 57 {
+                e = e + 1
+            }
+            if e > p {
+                let exp_ts = pay.slice(p, e).to_i64(0)
+                let now_ts = unix_time_ms() / 1000
+                if exp_ts > now_ts {
+                    let rem = exp_ts - now_ts
+                    let _ = stdout_write(f"Status:  VALID (expires in {rem}s)\n")
+                } else {
+                    let ago = now_ts - exp_ts
+                    let _ = stdout_write(f"Status:  EXPIRED ({ago}s ago)\n")
+                }
+            }
+        }
+    }
+    let _ = stdout_flush()
+    return 0
+}
+
+fn errno_entries() -> StrVec {
+    let v = svec_new()
+    let _ = v.push("EPERM 1 Operation not permitted")
+    let _ = v.push("ENOENT 2 No such file or directory")
+    let _ = v.push("ESRCH 3 No such process")
+    let _ = v.push("EINTR 4 Interrupted system call")
+    let _ = v.push("EIO 5 Input/output error")
+    let _ = v.push("ENXIO 6 No such device or address")
+    let _ = v.push("E2BIG 7 Argument list too long")
+    let _ = v.push("ENOEXEC 8 Exec format error")
+    let _ = v.push("EBADF 9 Bad file descriptor")
+    let _ = v.push("ECHILD 10 No child processes")
+    let _ = v.push("EAGAIN 11 Resource temporarily unavailable")
+    let _ = v.push("ENOMEM 12 Cannot allocate memory")
+    let _ = v.push("EACCES 13 Permission denied")
+    let _ = v.push("EFAULT 14 Bad address")
+    let _ = v.push("EBUSY 16 Device or resource busy")
+    let _ = v.push("EEXIST 17 File exists")
+    let _ = v.push("EXDEV 18 Invalid cross-device link")
+    let _ = v.push("ENODEV 19 No such device")
+    let _ = v.push("ENOTDIR 20 Not a directory")
+    let _ = v.push("EISDIR 21 Is a directory")
+    let _ = v.push("EINVAL 22 Invalid argument")
+    let _ = v.push("ENFILE 23 Too many open files in system")
+    let _ = v.push("EMFILE 24 Too many open files")
+    let _ = v.push("ENOTTY 25 Inappropriate ioctl for device")
+    let _ = v.push("ETXTBSY 26 Text file busy")
+    let _ = v.push("EFBIG 27 File too large")
+    let _ = v.push("ENOSPC 28 No space left on device")
+    let _ = v.push("ESPIPE 29 Illegal seek")
+    let _ = v.push("EROFS 30 Read-only file system")
+    let _ = v.push("EMLINK 31 Too many links")
+    let _ = v.push("EPIPE 32 Broken pipe")
+    let _ = v.push("EDOM 33 Numerical argument out of domain")
+    let _ = v.push("ERANGE 34 Numerical result out of range")
+    let _ = v.push("EDEADLK 35 Resource deadlock avoided")
+    let _ = v.push("ENAMETOOLONG 36 File name too long")
+    let _ = v.push("ENOSYS 38 Function not implemented")
+    let _ = v.push("ENOTEMPTY 39 Directory not empty")
+    let _ = v.push("ELOOP 40 Too many levels of symbolic links")
+    let _ = v.push("EPROTO 71 Protocol error")
+    let _ = v.push("EOVERFLOW 75 Value too large for defined data type")
+    let _ = v.push("EILSEQ 84 Invalid or incomplete multibyte or wide character")
+    let _ = v.push("ENOTSOCK 88 Socket operation on non-socket")
+    let _ = v.push("EMSGSIZE 90 Message too long")
+    let _ = v.push("EOPNOTSUPP 95 Operation not supported")
+    let _ = v.push("EADDRINUSE 98 Address already in use")
+    let _ = v.push("EADDRNOTAVAIL 99 Cannot assign requested address")
+    let _ = v.push("ENETDOWN 100 Network is down")
+    let _ = v.push("ENETUNREACH 101 Network is unreachable")
+    let _ = v.push("ECONNABORTED 103 Software caused connection abort")
+    let _ = v.push("ECONNRESET 104 Connection reset by peer")
+    let _ = v.push("ENOBUFS 105 No buffer space available")
+    let _ = v.push("EISCONN 106 Transport endpoint is already connected")
+    let _ = v.push("ENOTCONN 107 Transport endpoint is not connected")
+    let _ = v.push("ETIMEDOUT 110 Connection timed out")
+    let _ = v.push("ECONNREFUSED 111 Connection refused")
+    let _ = v.push("EHOSTDOWN 112 Host is down")
+    let _ = v.push("EHOSTUNREACH 113 No route to host")
+    let _ = v.push("EALREADY 114 Operation already in progress")
+    let _ = v.push("EINPROGRESS 115 Operation now in progress")
+    let _ = v.push("ECANCELED 125 Operation canceled")
+    return v
+}
+
+pub fn tek_errno(args: StrVec) -> i64 {
+    var list_all = 0
+    var search = 0
+    let queries = svec_new()
+    for a in args {
+        if a.eq("-l") == 1 || a.eq("--list") == 1 {
+            list_all = 1
+        } else if a.eq("-s") == 1 || a.eq("--search") == 1 {
+            search = 1
+        } else {
+            let _ = queries.push(a)
+        }
+    }
+    let tbl = errno_entries()
+    if list_all == 1 {
+        for e in tbl {
+            let _ = stdout_write(f"{e}\n")
+        }
+        let _ = stdout_flush()
+        return 0
+    }
+    if queries.len() == 0 {
+        let _ = eprint_str("usage: errno [-l | -s <word> | <code|name>...]")
+        return 2
+    }
+    var rc = 0
+    for q in queries {
+        let ql = q.to_lower()
+        let qu = q.to_upper()
+        var hit = 0
+        for e in tbl {
+            if search == 1 {
+                if e.to_lower().contains(ql) == 1 {
+                    let _ = stdout_write(f"{e}\n")
+                    hit = 1
+                }
+            } else {
+                let ename = e.split_get(" ", 0)
+                let ecode = e.split_get(" ", 1)
+                if ename.eq(qu) == 1 || ecode.eq(q) == 1 {
+                    let _ = stdout_write(f"{e}\n")
+                    hit = 1
+                }
+            }
+        }
+        if hit == 0 {
+            let _ = eprint_str(f"errno: unknown error `{q}`")
+            rc = 1
+        }
+    }
+    let _ = stdout_flush()
+    return rc
+}
+
+pub fn tek_sponge(args: StrVec) -> i64 {
+    var append = 0
+    var target = ""
+    for a in args {
+        if a.eq("-a") == 1 {
+            append = 1
+        } else {
+            target = a
+        }
+    }
+    let inp = buf_read_file("-")
+    if inp == 0 {
+        return 1
+    }
+    if target.len() == 0 {
+        let _ = buf_write_stdout(inp)
+        let _ = buf_free(inp)
+        return 0
+    }
+    if append == 1 && fs_exists_str(target) == 1 {
+        let old = buf_read_file(target)
+        if old != 0 {
+            let _ = buf_push_buf(old, inp, 0, buf_len(inp))
+            let ok = buf_write_file(target, old)
+            let _ = buf_free(old)
+            let _ = buf_free(inp)
+            if ok == 1 {
+                return 0
+            }
+            return 1
+        }
+    }
+    let ok = buf_write_file(target, inp)
+    let _ = buf_free(inp)
+    if ok == 1 {
+        return 0
+    }
+    return 1
+}
+
+fn is_word_byte(c: i64) -> i64 {
+    if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 {
+        return 1
+    }
+    return 0
+}
+
+fn grep_line_matches(buf: i64, lstart: i64, llen: i64, pat: i64, plen: i64, icase: i64, word: i64) -> i64 {
+    if plen == 0 {
+        return 1
+    }
+    if llen < plen {
+        return 0
+    }
+    let lend = lstart + llen
+    if icase == 0 {
+        var pos = lstart
+        while pos + plen <= lend {
+            let hit = buf_find_sub(buf, pos, lend, pat, 0, plen)
+            if hit < 0 {
+                return 0
+            }
+            if word == 0 {
+                return 1
+            }
+            let left_ok = hit == lstart || is_word_byte(buf_get(buf, hit - 1)) == 0
+            let right_ok = hit + plen == lend || is_word_byte(buf_get(buf, hit + plen)) == 0
+            if left_ok && right_ok {
+                return 1
+            }
+            pos = hit + 1
+        }
+        return 0
+    }
+    let p0 = buf_get(pat, 0)
+    var pos = lstart
+    let limit = lend - plen
+    while pos <= limit {
+        var c = buf_get(buf, pos)
+        if c >= 65 && c <= 90 {
+            c = c + 32
+        }
+        if c == p0 {
+            var j = 1
+            while j < plen {
+                var bc = buf_get(buf, pos + j)
+                if bc >= 65 && bc <= 90 {
+                    bc = bc + 32
+                }
+                if bc != buf_get(pat, j) {
+                    break
+                }
+                j = j + 1
+            }
+            if j == plen {
+                if word == 0 {
+                    return 1
+                }
+                let left_ok = pos == lstart || is_word_byte(buf_get(buf, pos - 1)) == 0
+                let right_ok = pos + plen == lend || is_word_byte(buf_get(buf, pos + plen)) == 0
+                if left_ok && right_ok {
+                    return 1
+                }
+            }
+        }
+        pos = pos + 1
+    }
+    return 0
+}
+
+pub fn tek_grep(args: StrVec) -> i64 {
+    var icase = 0
+    var invert = 0
+    var line_num = 0
+    var count_only = 0
+    var files_with = 0
+    var files_without = 0
+    var quiet = 0
+    var word = 0
+    var force_h = 0
+    var no_h = 0
+    var recursive = 0
+    var pat_str = ""
+    var have_pat = 0
+    let files = svec_new()
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("-e") == 1 && i + 1 < args.len() {
+            i = i + 1
+            pat_str = args.get(i)
+            have_pat = 1
+        } else if a.starts_with("--color") == 1 {
+            i = i + 1
+            continue
+        } else if a.starts_with("-") == 1 && a.len() > 1 && a.eq("--") == 0 {
+            var k = 1
+            while k < a.len() {
+                let c = a.byte_at(k)
+                if c == 105 {
+                    icase = 1
+                } else if c == 118 {
+                    invert = 1
+                } else if c == 110 {
+                    line_num = 1
+                } else if c == 99 {
+                    count_only = 1
+                } else if c == 108 {
+                    files_with = 1
+                } else if c == 76 {
+                    files_without = 1
+                } else if c == 113 {
+                    quiet = 1
+                } else if c == 119 {
+                    word = 1
+                } else if c == 104 {
+                    no_h = 1
+                } else if c == 72 {
+                    force_h = 1
+                } else if c == 114 || c == 82 {
+                    recursive = 1
+                } else if c == 70 || c == 69 {
+                    k = k
+                }
+                k = k + 1
+            }
+        } else if have_pat == 0 {
+            pat_str = a
+            have_pat = 1
+        } else {
+            let _ = files.push(a)
+        }
+        i = i + 1
+    }
+    if have_pat == 0 {
+        let _ = eprint_str("grep: missing search pattern")
+        return 2
+    }
+    let targets = svec_new()
+    if files.len() == 0 {
+        if recursive == 1 {
+            for p in fs_walk(".") {
+                if fs_stat_is_file(p) == 1 {
+                    let _ = targets.push(p)
+                }
+            }
+        } else {
+            let _ = targets.push("-")
+        }
+    } else {
+        for f in files {
+            if recursive == 1 && fs_stat_is_dir(f) == 1 {
+                for p in fs_walk(f) {
+                    if fs_stat_is_file(p) == 1 {
+                        let _ = targets.push(p)
+                    }
+                }
+            } else {
+                let _ = targets.push(f)
+            }
+        }
+    }
+    let show_fname = (force_h == 1 || targets.len() > 1) && no_h == 0
+    var pat = buf_from_str(pat_str)
+    if icase == 1 {
+        pat = buf_from_str(pat_str.to_lower())
+    }
+    let plen = buf_len(pat)
+    let out = buf_new(65536)
+    var any_match = 0
+    for f in targets {
+        let b = buf_read_file(f)
+        if b == 0 {
+            let _ = eprint_str(f"grep: {f}: No such file or directory")
+            continue
+        }
+        let n = buf_len(b)
+        var pos = 0
+        var lno = 1
+        var hits = 0
+        if icase == 0 && invert == 0 && line_num == 0 && plen > 0 && word == 0 && count_only == 0 && files_with == 0 && files_without == 0 {
+            while pos < n {
+                let hit = buf_find_sub(b, pos, n, pat, 0, plen)
+                if hit < 0 {
+                    break
+                }
+                let prev_nl = buf_rfind_byte(b, 10, hit)
+                let ls = prev_nl + 1
+                var nl = buf_find_byte(b, 10, hit + plen)
+                var le = nl
+                if nl < 0 {
+                    le = n
+                }
+                hits = hits + 1
+                any_match = 1
+                if quiet == 1 {
+                    let _ = buf_free(b)
+                    let _ = buf_free(pat)
+                    let _ = buf_free(out)
+                    return 0
+                }
+                if show_fname {
+                    let _ = buf_push_str(out, f)
+                    let _ = buf_push(out, 58)
+                }
+                let _ = buf_push_buf(out, b, ls, le - ls)
+                let _ = buf_push(out, 10)
+                if nl < 0 {
+                    break
+                }
+                pos = nl + 1
+            }
+        } else {
+            while pos < n {
+                var nl = buf_find_byte(b, 10, pos)
+                var le = nl
+                if nl < 0 {
+                    le = n
+                }
+                let m = grep_line_matches(b, pos, le - pos, pat, plen, icase, word)
+                var ok = m
+                if invert == 1 {
+                    ok = 1 - m
+                }
+                if ok == 1 {
+                    hits = hits + 1
+                    any_match = 1
+                    if quiet == 1 {
+                        let _ = buf_free(b)
+                        let _ = buf_free(pat)
+                        let _ = buf_free(out)
+                        return 0
+                    }
+                    if files_with == 1 {
+                        break
+                    }
+                    if count_only == 0 && files_without == 0 {
+                        if show_fname {
+                            let _ = buf_push_str(out, f)
+                            let _ = buf_push(out, 58)
+                        }
+                        if line_num == 1 {
+                            let _ = buf_push_i64(out, lno)
+                            let _ = buf_push(out, 58)
+                        }
+                        let _ = buf_push_buf(out, b, pos, le - pos)
+                        let _ = buf_push(out, 10)
+                    }
+                }
+                if nl < 0 {
+                    break
+                }
+                pos = nl + 1
+                lno = lno + 1
+            }
+        }
+        let _ = buf_free(b)
+        if files_with == 1 && hits > 0 {
+            let _ = buf_push_str(out, f)
+            let _ = buf_push(out, 10)
+        } else if files_without == 1 && hits == 0 {
+            let _ = buf_push_str(out, f)
+            let _ = buf_push(out, 10)
+        } else if count_only == 1 {
+            if show_fname {
+                let _ = buf_push_str(out, f)
+                let _ = buf_push(out, 58)
+            }
+            let _ = buf_push_i64(out, hits)
+            let _ = buf_push(out, 10)
+        }
+    }
+    if buf_len(out) > 0 {
+        let _ = buf_write_stdout(out)
+    }
+    let _ = buf_free(out)
+    let _ = buf_free(pat)
+    if any_match == 1 {
+        return 0
+    }
+    return 1
+}
+
+pub fn tek_diff(args: StrVec) -> i64 {
+    var unified = 0
+    var brief = 0
+    var icase = 0
+    let files = svec_new()
+    for a in args {
+        if a.eq("-u") == 1 || a.starts_with("-U") == 1 || a.eq("--unified") == 1 {
+            unified = 1
+        } else if a.eq("-q") == 1 || a.eq("--brief") == 1 {
+            brief = 1
+        } else if a.eq("-i") == 1 {
+            icase = 1
+        } else if a.starts_with("-") == 0 || a.eq("-") == 1 {
+            let _ = files.push(a)
+        }
+    }
+    if files.len() < 2 {
+        let _ = eprint_str("usage: diff [-u] [-q] [-i] <file1> <file2>")
+        return 2
+    }
+    let f1 = files.get(0)
+    let f2 = files.get(1)
+    let l1 = io_read_lines(f1)
+    let l2 = io_read_lines(f2)
+    let n1 = l1.len()
+    let n2 = l2.len()
+    var same = 1
+    if n1 != n2 {
+        same = 0
+    } else {
+        var k = 0
+        while k < n1 {
+            var a = l1.get(k)
+            if icase == 1 {
+                a = l1.get(k).to_lower()
+            }
+            var b = l2.get(k)
+            if icase == 1 {
+                b = l2.get(k).to_lower()
+            }
+            if a.eq(b) == 0 {
+                same = 0
+                break
+            }
+            k = k + 1
+        }
+    }
+    if same == 1 {
+        return 0
+    }
+    if brief == 1 {
+        let _ = stdout_write(f"Files {f1} and {f2} differ\n")
+        let _ = stdout_flush()
+        return 1
+    }
+    var pre = 0
+    while pre < n1 && pre < n2 {
+        var a = l1.get(pre)
+        if icase == 1 {
+            a = l1.get(pre).to_lower()
+        }
+        var b = l2.get(pre)
+        if icase == 1 {
+            b = l2.get(pre).to_lower()
+        }
+        if a.eq(b) == 0 {
+            break
+        }
+        pre = pre + 1
+    }
+    var suf = 0
+    while pre + suf < n1 && pre + suf < n2 {
+        var a = l1.get(n1 - 1 - suf)
+        if icase == 1 {
+            a = l1.get(n1 - 1 - suf).to_lower()
+        }
+        var b = l2.get(n2 - 1 - suf)
+        if icase == 1 {
+            b = l2.get(n2 - 1 - suf).to_lower()
+        }
+        if a.eq(b) == 0 {
+            break
+        }
+        suf = suf + 1
+    }
+    let m1 = n1 - pre - suf
+    let m2 = n2 - pre - suf
+    if unified == 1 {
+        let _ = stdout_write(f"--- {f1}\n+++ {f2}\n")
+        var ctx_start = 0
+        if pre > 3 {
+            ctx_start = pre - 3
+        }
+        var ctx_end1 = n1
+        if n1 - suf + 3 < n1 {
+            ctx_end1 = n1 - suf + 3
+        }
+        var ctx_end2 = n2
+        if n2 - suf + 3 < n2 {
+            ctx_end2 = n2 - suf + 3
+        }
+        let len1 = ctx_end1 - ctx_start
+        let len2 = ctx_end2 - ctx_start
+        let _ = stdout_write(f"@@ -{ctx_start + 1},{len1} +{ctx_start + 1},{len2} @@\n")
+        var k = ctx_start
+        while k < pre {
+            let _ = stdout_write(f" {l1.get(k)}\n")
+            k = k + 1
+        }
+        k = 0
+        while k < m1 {
+            let _ = stdout_write(f"-{l1.get(pre + k)}\n")
+            k = k + 1
+        }
+        k = 0
+        while k < m2 {
+            let _ = stdout_write(f"+{l2.get(pre + k)}\n")
+            k = k + 1
+        }
+        k = n1 - suf
+        while k < ctx_end1 {
+            let _ = stdout_write(f" {l1.get(k)}\n")
+            k = k + 1
+        }
+    } else {
+        let _ = stdout_write(f"{pre + 1},{pre + m1}c{pre + 1},{pre + m2}\n")
+        var k = 0
+        while k < m1 {
+            let _ = stdout_write(f"< {l1.get(pre + k)}\n")
+            k = k + 1
+        }
+        let _ = stdout_write("---\n")
+        k = 0
+        while k < m2 {
+            let _ = stdout_write(f"> {l2.get(pre + k)}\n")
+            k = k + 1
+        }
+    }
+    let _ = stdout_flush()
+    return 1
+}
+
+fn fmt_pad_push(out: i64, s: Str, width: i64, left: i64, zero_pad: i64) -> i64 {
+    let sb = buf_from_str(s)
+    let sl = buf_len(sb)
+    let pad = width - sl
+    var pad_ch = 32
+    if zero_pad == 1 && left == 0 {
+        pad_ch = 48
+    }
+    if pad > 0 && left == 0 {
+        var k = 0
+        while k < pad {
+            let _ = buf_push(out, pad_ch)
+            k = k + 1
+        }
+    }
+    let _ = buf_push_buf(out, sb, 0, sl)
+    if pad > 0 && left == 1 {
+        var k = 0
+        while k < pad {
+            let _ = buf_push(out, 32)
+            k = k + 1
+        }
+    }
+    let _ = buf_free(sb)
+    return 0
+}
+
+fn format_radix(v: i64, base: i64, upper: i64) -> Str {
+    if v == 0 {
+        return "0"
+    }
+    var n = v
+    var neg = 0
+    if base == 10 && n < 0 {
+        neg = 1
+        n = 0 - n
+    }
+    let tmp = buf_new(32)
+    while n != 0 {
+        var d = n % base
+        if base != 10 {
+            d = n & base - 1
+            var sh = 3
+            if base == 16 {
+                sh = 4
+            }
+            n = ushr(n, sh)
+        } else {
+            n = n / 10
+        }
+        if d < 10 {
+            let _ = buf_push(tmp, 48 + d)
+        } else if upper == 1 {
+            let _ = buf_push(tmp, 55 + d)
+        } else {
+            let _ = buf_push(tmp, 87 + d)
+        }
+    }
+    if neg == 1 {
+        let _ = buf_push(tmp, 45)
+    }
+    let _ = buf_reverse_range(tmp, 0, buf_len(tmp))
+    let res = buf_to_str(tmp, 0, buf_len(tmp))
+    let _ = buf_free(tmp)
+    return res
+}
+
+fn format_float_prec(s: Str, prec: i64) -> Str {
+    let t = s.trim()
+    var neg = 0
+    var p = 0
+    if p < t.len() && t.byte_at(p) == 45 {
+        neg = 1
+        p = p + 1
+    } else if p < t.len() && t.byte_at(p) == 43 {
+        p = p + 1
+    }
+    let dot = t.index_of(".")
+    var int_part = t.slice(p, t.len())
+    if dot >= 0 {
+        int_part = t.slice(p, dot)
+    }
+    if int_part.len() == 0 {
+        int_part = "0"
+    }
+    var frac = ""
+    if dot >= 0 {
+        frac = t.slice(dot + 1, t.len())
+    }
+    var iv = int_part.to_i64(0)
+    if prec <= 0 {
+        if frac.len() > 0 && frac.byte_at(0) >= 53 {
+            iv = iv + 1
+        }
+        if neg == 1 {
+            return f"-{iv}"
+        }
+        return f"{iv}"
+    }
+    var scale = 1
+    var k = 0
+    while k < prec {
+        scale = scale * 10
+        k = k + 1
+    }
+    var fv = 0
+    k = 0
+    while k < prec {
+        var dig = 0
+        if k < frac.len() {
+            let c = frac.byte_at(k) - 48
+            if c >= 0 && c <= 9 {
+                dig = c
+            }
+        }
+        fv = fv * 10 + dig
+        k = k + 1
+    }
+    if prec < frac.len() && frac.byte_at(prec) >= 53 {
+        fv = fv + 1
+        if fv >= scale {
+            fv = 0
+            iv = iv + 1
+        }
+    }
+    let fbuf = buf_new(32)
+    if neg == 1 {
+        let _ = buf_push(fbuf, 45)
+    }
+    let _ = buf_push_i64(fbuf, iv)
+    let _ = buf_push(fbuf, 46)
+    let fstr = f"{fv}"
+    var lz = prec - fstr.len()
+    while lz > 0 {
+        let _ = buf_push(fbuf, 48)
+        lz = lz - 1
+    }
+    let _ = buf_push_str(fbuf, fstr)
+    let res = buf_to_str(fbuf, 0, buf_len(fbuf))
+    let _ = buf_free(fbuf)
+    return res
+}
+
+pub fn tek_printf(args: StrVec) -> i64 {
+    if args.len() == 0 {
+        return 0
+    }
+    let fmt = buf_from_str(args.get(0))
+    let fn_len = buf_len(fmt)
+    let out = buf_new(256)
+    var arg_i = 1
+    var pass = 0
+    while pass == 0 || arg_i < args.len() {
+        let start_arg = arg_i
+        var i = 0
+        while i < fn_len {
+            let c = buf_get(fmt, i)
+            if c == 92 && i + 1 < fn_len {
+                let nx = buf_get(fmt, i + 1)
+                if nx == 110 {
+                    let _ = buf_push(out, 10)
+                    i = i + 2
+                } else if nx == 116 {
+                    let _ = buf_push(out, 9)
+                    i = i + 2
+                } else if nx == 114 {
+                    let _ = buf_push(out, 13)
+                    i = i + 2
+                } else if nx == 92 {
+                    let _ = buf_push(out, 92)
+                    i = i + 2
+                } else if nx == 120 && i + 3 < fn_len {
+                    let h1 = buf_get(fmt, i + 2)
+                    let h2 = buf_get(fmt, i + 3)
+                    var d1 = h1 - 55
+                    if h1 >= 48 && h1 <= 57 {
+                        d1 = h1 - 48
+                    } else if h1 >= 97 && h1 <= 102 {
+                        d1 = h1 - 87
+                    }
+                    var d2 = h2 - 55
+                    if h2 >= 48 && h2 <= 57 {
+                        d2 = h2 - 48
+                    } else if h2 >= 97 && h2 <= 102 {
+                        d2 = h2 - 87
+                    }
+                    let _ = buf_push(out, d1 << 4 | d2)
+                    i = i + 4
+                } else {
+                    let _ = buf_push(out, nx)
+                    i = i + 2
+                }
+                continue
+            }
+            if c == 37 && i + 1 < fn_len {
+                i = i + 1
+                if buf_get(fmt, i) == 37 {
+                    let _ = buf_push(out, 37)
+                    i = i + 1
+                    continue
+                }
+                var left = 0
+                var zero_pad = 0
+                var width = 0
+                var has_prec = 0
+                var prec = 6
+                while i < fn_len {
+                    let fc = buf_get(fmt, i)
+                    if fc == 45 {
+                        left = 1
+                        i = i + 1
+                    } else if fc == 48 {
+                        zero_pad = 1
+                        i = i + 1
+                    } else {
+                        break
+                    }
+                }
+                while i < fn_len && buf_get(fmt, i) >= 48 && buf_get(fmt, i) <= 57 {
+                    width = width * 10 + (buf_get(fmt, i) - 48)
+                    i = i + 1
+                }
+                if i < fn_len && buf_get(fmt, i) == 46 {
+                    has_prec = 1
+                    prec = 0
+                    i = i + 1
+                    while i < fn_len && buf_get(fmt, i) >= 48 && buf_get(fmt, i) <= 57 {
+                        prec = prec * 10 + (buf_get(fmt, i) - 48)
+                        i = i + 1
+                    }
+                }
+                if i >= fn_len {
+                    break
+                }
+                let spec = buf_get(fmt, i)
+                i = i + 1
+                var val = ""
+                if arg_i < args.len() {
+                    val = args.get(arg_i)
+                    arg_i = arg_i + 1
+                }
+                if spec == 115 {
+                    if has_prec == 1 && prec < val.len() {
+                        val = val.slice(0, prec)
+                    }
+                    let _ = fmt_pad_push(out, val, width, left, 0)
+                } else if spec == 100 || spec == 105 || spec == 117 {
+                    let _ = fmt_pad_push(out, format_radix(val.to_i64(0), 10, 0), width, left, zero_pad)
+                } else if spec == 120 {
+                    let _ = fmt_pad_push(out, format_radix(val.to_i64(0), 16, 0), width, left, zero_pad)
+                } else if spec == 88 {
+                    let _ = fmt_pad_push(out, format_radix(val.to_i64(0), 16, 1), width, left, zero_pad)
+                } else if spec == 111 {
+                    let _ = fmt_pad_push(out, format_radix(val.to_i64(0), 8, 0), width, left, zero_pad)
+                } else if spec == 102 {
+                    var p = 6
+                    if has_prec == 1 {
+                        p = prec
+                    }
+                    let _ = fmt_pad_push(out, format_float_prec(val, p), width, left, zero_pad)
+                } else if spec == 99 {
+                    if val.len() > 0 {
+                        let _ = buf_push(out, val.byte_at(0))
+                    }
+                }
+                continue
+            }
+            let _ = buf_push(out, c)
+            i = i + 1
+        }
+        pass = pass + 1
+        if arg_i == start_arg {
+            break
+        }
+    }
+    let _ = buf_write_stdout(out)
+    let _ = buf_free(out)
+    let _ = buf_free(fmt)
+    return 0
+}

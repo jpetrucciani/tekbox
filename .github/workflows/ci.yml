@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-build:
+    name: Nix env checks, buildTektite & smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jpetrucciani/actions/jix/setup@7235e5692c8aa8906e6c1827313a0a72d3b190e3
+        with:
+          cache: true
+
+      - name: Format, check, lint & test in pinned Nix env
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix-shell default.nix --pure --run 'bash -euo pipefail' <<'EOF'
+          for f in src/*.tek tests/*.tek; do
+            tektite fmt --check "$f"
+          done
+          tektite check .
+          tektite lint --json . | python3 -c '
+          import json, sys
+          diags = json.load(sys.stdin)
+          bad = [d for d in diags if d.get("severity") != "note"]
+          if bad:
+              for d in bad:
+                  print("%s[%s] line %s: %s" % (d.get("severity"), d.get("code"), d.get("line"), d.get("message")), file=sys.stderr)
+              sys.exit(1)
+          print(f"tektite lint ok: 0 warnings/errors ({len(diags)} SysRaw audit notes)")
+          '
+          jfmt --ci
+          tektite test .
+          EOF
+
+      - name: Build package via buildTektite & E2E smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(nix-build --no-out-link -A pkg)"
+          "$out/bin/tekbox" --version
+          count="$("$out/bin/tekbox" --list | wc -l | tr -d " ")"
+          test "$count" -eq 130
+          "$out/bin/tekbox" --completions bash >/dev/null
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            if ldd "$out/bin/tekbox" 2>&1 | grep -q "=>"; then
+              echo "error: expected statically linked binary" >&2
+              ldd "$out/bin/tekbox" >&2
+              exit 1
+            fi
+          fi
+          nix-shell default.nix --pure --run "python3 tests/smoke_binary.py '$out/bin/tekbox'"
+
+  tla:
+    name: TLA+ Formal Verification (everystate via Nix env)
+    if: hashFiles('tla/*.tla') != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jpetrucciani/actions/jix/setup@7235e5692c8aa8906e6c1827313a0a72d3b190e3
+        with:
+          cache: true
+
+      - name: Run TLA+ specs and mutation-kill checks
+        shell: bash
+        run: nix-shell default.nix --pure --run './scripts/verify-tla.sh'
+
+  release-readiness:
+    name: Check tektite.toml / CHANGELOG.md sync
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate CHANGELOG.md if tektite.toml version is untagged
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c '
+          import tomllib, pathlib
+          data = tomllib.loads(pathlib.Path("tektite.toml").read_text(encoding="utf-8"))
+          print(data["package"]["version"])
+          ')"
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "Version ${VERSION} is already tagged; no release bump in this PR."
+            exit 0
+          fi
+          echo "Detected untagged tektite.toml version ${VERSION}; verifying CHANGELOG.md..."
+          python3 - "${VERSION}" <<'PY'
+          import pathlib, re, sys
+          version = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          if not m or not m.group(1).strip():
+              sys.exit(f"error: tektite.toml bumped to {version}, but CHANGELOG.md lacks a non-empty '## [{version}]' section.")
+          print(f"Found valid CHANGELOG.md entry for {version}.")
+          PY
