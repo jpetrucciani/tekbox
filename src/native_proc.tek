@@ -617,24 +617,147 @@ pub fn tek_kill(args: StrVec) -> i64
     return rc
 }
 
+fn str_rfind_byte(s: Str, target: i64) -> i64 {
+    var i = s.len() - 1
+    while i >= 0 {
+        if s.byte_at(i) == target {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn proc_read_rss_kb(pid_str: Str, fallback_pages: i64) -> i64 {
+    let lines = io_read_lines(f"/proc/{pid_str}/status")
+    for l in lines {
+        if l.starts_with("VmRSS:") == 1 {
+            let flds = split_ws_fields(l)
+            if flds.len() >= 2 {
+                return flds.get(1).to_i64(0)
+            }
+        }
+    }
+    return fallback_pages * 4
+}
+
+fn ps_str_cmp(a: Str, b: Str) -> i64 {
+    let ba = buf_from_str(a)
+    let bb = buf_from_str(b)
+    let na = buf_len(ba)
+    let nb = buf_len(bb)
+    var m = na
+    if nb < m {
+        m = nb
+    }
+    var c = buf_cmp(ba, 0, bb, 0, m)
+    if c == 0 {
+        c = na - nb
+    }
+    let _ = buf_free(ba)
+    let _ = buf_free(bb)
+    return c
+}
+
+fn ps_col_header(col: Str) -> Str {
+    if col.eq("pid") == 1 {
+        return "    PID"
+    }
+    if col.eq("ppid") == 1 {
+        return "   PPID"
+    }
+    if col.eq("uid") == 1 {
+        return "    UID"
+    }
+    if col.eq("user") == 1 {
+        return "USER      "
+    }
+    if col.eq("stat") == 1 || col.eq("state") == 1 {
+        return "STAT"
+    }
+    if col.eq("rss") == 1 {
+        return "    RSS"
+    }
+    if col.eq("comm") == 1 {
+        return "COMM            "
+    }
+    return "COMMAND"
+}
+
+fn ps_col_value(col: Str, pid_s: Str, ppid_s: Str, uid_v: i64, user_s: Str, state_s: Str, rss_v: i64, comm_s: Str, cmd_s: Str) -> Str {
+    if col.eq("pid") == 1 {
+        return pid_s.pad_left(7)
+    }
+    if col.eq("ppid") == 1 {
+        return ppid_s.pad_left(7)
+    }
+    if col.eq("uid") == 1 {
+        return f"{uid_v}".pad_left(7)
+    }
+    if col.eq("user") == 1 {
+        return user_s.pad_right(10)
+    }
+    if col.eq("stat") == 1 || col.eq("state") == 1 {
+        return state_s.pad_right(4)
+    }
+    if col.eq("rss") == 1 {
+        return f"{rss_v}".pad_left(7)
+    }
+    if col.eq("comm") == 1 {
+        return comm_s.pad_right(16)
+    }
+    return cmd_s
+}
+
 pub fn tek_ps(args: StrVec) -> i64 {
     var show_all = 0
     var aux_mode = 0
-    for a in args {
+    var fmt_spec = ""
+    var sort_spec = ""
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
         if a.eq("-e") == 1 || a.eq("-A") == 1 || a.eq("-ef") == 1 || a.eq("-aux") == 1 || a.eq("aux") == 1 {
             show_all = 1
         }
         if a.eq("aux") == 1 || a.eq("-aux") == 1 {
             aux_mode = 1
+        } else if (a.eq("-o") == 1 || a.eq("--format") == 1) && i + 1 < args.len() {
+            i = i + 1
+            if fmt_spec.len() > 0 {
+                fmt_spec = f"{fmt_spec},{args.get(i)}"
+            } else {
+                fmt_spec = args.get(i)
+            }
+        } else if a.starts_with("-o") == 1 && a.len() > 2 {
+            let part = a.slice(2, a.len())
+            if fmt_spec.len() > 0 {
+                fmt_spec = f"{fmt_spec},{part}"
+            } else {
+                fmt_spec = part
+            }
+        } else if a.starts_with("--format=") == 1 {
+            fmt_spec = a.slice(9, a.len())
+        } else if a.eq("--sort") == 1 && i + 1 < args.len() {
+            i = i + 1
+            sort_spec = args.get(i)
+        } else if a.starts_with("--sort=") == 1 {
+            sort_spec = a.slice(7, a.len())
         }
+        i = i + 1
     }
     let my_uid = sys_getuid()
     let entries = fs_readdir("/proc")
-    if aux_mode == 1 {
-        let _ = stdout_write("USER        PID STAT    RSS COMMAND\n")
-    } else {
-        let _ = stdout_write("    PID    PPID STAT COMM             CMD\n")
-    }
+    let pids_v = arr_new(128)
+    let ppids_v = arr_new(128)
+    let uids_v = arr_new(128)
+    let rss_v = arr_new(128)
+    let pid_strs = svec_new()
+    let ppid_strs = svec_new()
+    let users_v = svec_new()
+    let states_v = svec_new()
+    let comms_v = svec_new()
+    let cmds_v = svec_new()
     for name in entries {
         if is_all_digits(name) == 0 {
             continue
@@ -644,7 +767,7 @@ pub fn tek_ps(args: StrVec) -> i64 {
             continue
         }
         let lp = stat_s.index_of("(")
-        let rp = stat_s.index_of(")")
+        let rp = str_rfind_byte(stat_s, 41)
         if lp < 0 || rp <= lp {
             continue
         }
@@ -655,26 +778,122 @@ pub fn tek_ps(args: StrVec) -> i64 {
         }
         let state = rest.get(0)
         let ppid = rest.get(1)
-        let rss_kb = rest.get(21).to_i64(0) * 4
         let uid = fs_stat_uid(f"/proc/{name}")
         if show_all == 0 && uid != my_uid {
             continue
         }
+        let rss_kb = proc_read_rss_kb(name, rest.get(21).to_i64(0))
         var cmd = proc_read_cmdline(name)
         if cmd.len() == 0 {
             cmd = f"[{comm}]"
         }
-        if aux_mode == 1 {
-            let user = sys_username(uid).pad_right(10)
-            let p_s = name.pad_left(6)
-            let r_s = f"{rss_kb}".pad_left(7)
-            let _ = stdout_write(f"{user} {p_s} {state.pad_right(4)} {r_s} {cmd}\n")
-        } else {
-            let p_s = name.pad_left(7)
-            let pp_s = ppid.pad_left(7)
-            let _ = stdout_write(f"{p_s} {pp_s} {state.pad_right(4)} {comm.pad_right(16)} {cmd}\n")
+        let _ = arr_push(pids_v, name.to_i64(0))
+        let _ = arr_push(ppids_v, ppid.to_i64(0))
+        let _ = arr_push(uids_v, uid)
+        let _ = arr_push(rss_v, rss_kb)
+        let _ = pid_strs.push(name)
+        let _ = ppid_strs.push(ppid)
+        let _ = users_v.push(sys_username(uid))
+        let _ = states_v.push(state)
+        let _ = comms_v.push(comm)
+        let _ = cmds_v.push(cmd)
+    }
+    let count = arr_len(pids_v)
+    let ord = arr_new(count)
+    var oi = 0
+    while oi < count {
+        let _ = arr_push(ord, oi)
+        oi = oi + 1
+    }
+    var sort_desc = 0
+    var sort_key = "pid"
+    if sort_spec.len() > 0 {
+        var sk = sort_spec.trim()
+        if sk.starts_with("-") == 1 {
+            sort_desc = 1
+            sk = sk.slice(1, sk.len())
+        } else if sk.starts_with("+") == 1 {
+            sk = sk.slice(1, sk.len())
+        }
+        sort_key = sk.to_lower()
+    }
+    var a_i = 1
+    while a_i < count {
+        let key_idx = arr_get(ord, a_i)
+        var b_i = a_i - 1
+        while b_i >= 0 {
+            let cur_idx = arr_get(ord, b_i)
+            var cmp = 0
+            if sort_key.eq("rss") == 1 {
+                cmp = arr_get(rss_v, cur_idx) - arr_get(rss_v, key_idx)
+            } else if sort_key.eq("ppid") == 1 {
+                cmp = arr_get(ppids_v, cur_idx) - arr_get(ppids_v, key_idx)
+            } else if sort_key.eq("uid") == 1 {
+                cmp = arr_get(uids_v, cur_idx) - arr_get(uids_v, key_idx)
+            } else if sort_key.eq("comm") == 1 {
+                cmp = ps_str_cmp(comms_v.get(cur_idx), comms_v.get(key_idx))
+            } else if sort_key.eq("user") == 1 {
+                cmp = ps_str_cmp(users_v.get(cur_idx), users_v.get(key_idx))
+            } else {
+                cmp = arr_get(pids_v, cur_idx) - arr_get(pids_v, key_idx)
+            }
+            if sort_desc == 1 {
+                cmp = 0 - cmp
+            }
+            if cmp <= 0 {
+                break
+            }
+            let _ = arr_set(ord, b_i + 1, cur_idx)
+            b_i = b_i - 1
+        }
+        let _ = arr_set(ord, b_i + 1, key_idx)
+        a_i = a_i + 1
+    }
+    if fmt_spec.len() > 0 {
+        let norm = fmt_spec.replace(",", " ")
+        let cols = split_ws_fields(norm)
+        let hdr = svec_new()
+        for c in cols {
+            let _ = hdr.push(ps_col_header(c.to_lower()))
+        }
+        let _ = stdout_write(f"{hdr.join(\" \")}\n")
+        oi = 0
+        while oi < count {
+            let idx = arr_get(ord, oi)
+            let row = svec_new()
+            for c in cols {
+                let _ = row.push(ps_col_value(c.to_lower(), pid_strs.get(idx), ppid_strs.get(idx), arr_get(uids_v, idx), users_v.get(idx), states_v.get(idx), arr_get(rss_v, idx), comms_v.get(idx), cmds_v.get(idx)))
+            }
+            let _ = stdout_write(f"{row.join(\" \")}\n")
+            oi = oi + 1
+        }
+    } else if aux_mode == 1 {
+        let _ = stdout_write("USER        PID STAT    RSS COMMAND\n")
+        oi = 0
+        while oi < count {
+            let idx = arr_get(ord, oi)
+            let user = users_v.get(idx).pad_right(10)
+            let p_s = pid_strs.get(idx).pad_left(6)
+            let r_s = f"{arr_get(rss_v, idx)}".pad_left(7)
+            let _ = stdout_write(f"{user} {p_s} {states_v.get(idx).pad_right(4)} {r_s} {cmds_v.get(idx)}\n")
+            oi = oi + 1
+        }
+    } else {
+        let _ = stdout_write("    PID    PPID STAT COMM             CMD\n")
+        oi = 0
+        while oi < count {
+            let idx = arr_get(ord, oi)
+            let p_s = pid_strs.get(idx).pad_left(7)
+            let pp_s = ppid_strs.get(idx).pad_left(7)
+            let _ = stdout_write(f"{p_s} {pp_s} {states_v.get(idx).pad_right(4)} {comms_v.get(idx).pad_right(16)} {cmds_v.get(idx)}\n")
+            oi = oi + 1
         }
     }
+    let _ = arr_free(ord)
+    let _ = arr_free(pids_v)
+    let _ = arr_free(ppids_v)
+    let _ = arr_free(uids_v)
+    let _ = arr_free(rss_v)
     let _ = stdout_flush()
     return 0
 }
@@ -1076,7 +1295,7 @@ pub fn tek_top_batch(args: StrVec) -> i64 {
             n_procs = n_procs + 1
             let stat_s = fs_read_str(f"/proc/{name}/stat")
             let lp = stat_s.index_of("(")
-            let rp = stat_s.index_of(")")
+            let rp = str_rfind_byte(stat_s, 41)
             if lp < 0 || rp <= lp {
                 continue
             }
@@ -1086,7 +1305,7 @@ pub fn tek_top_batch(args: StrVec) -> i64 {
                 continue
             }
             let st = rest.get(0)
-            let rss_kb = rest.get(21).to_i64(0) * 4
+            let rss_kb = proc_read_rss_kb(name, rest.get(21).to_i64(0))
             let user = sys_username(fs_stat_uid(f"/proc/{name}")).pad_right(10)
             let _ = rows.push(f"{name.pad_left(7)} {user} {st.pad_right(4)} {f\"{rss_kb}\".pad_left(9)} {comm}")
         }

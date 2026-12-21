@@ -16,7 +16,7 @@ export default defineConfig({
       {
         property: 'og:description',
         content:
-          'Single ~5.1 MiB static musl binary with 111/130 pure .tek applets, injectable POSIX sh with readline, exact-parity benchmarks, and everystate-verified TLA+ specs.',
+          'Single ~5.0 MiB static musl binary with 110/130 pure & hybrid .tek applets, injectable POSIX sh with readline, exact-parity benchmarks, and everystate-verified TLA+ specs.',
       },
     ],
   ],
@@ -36,6 +36,7 @@ export default defineConfig({
         items: [
           { text: 'Getting Started', link: '/getting-started' },
           { text: 'Injectable POSIX Shell', link: '/shell' },
+          { text: 'Development & Verification', link: '/development' },
         ],
       },
       {

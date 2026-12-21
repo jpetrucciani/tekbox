@@ -349,12 +349,17 @@ fn md5_hash_buf(b: i64, k_tbl: i64, s_tbl: i64, out_hex: i64) -> i64 {
 pub fn tek_md5sum(args: StrVec) -> i64 {
     var check_mode = 0
     var quiet = 0
+    var status_only = 0
     let files = svec_new()
     for a in args {
         if a.eq("-c") == 1 || a.eq("--check") == 1 {
             check_mode = 1
-        } else if a.eq("--quiet") == 1 || a.eq("--status") == 1 {
+        } else if a.eq("--quiet") == 1 {
             quiet = 1
+        } else if a.eq("--status") == 1 {
+            status_only = 1
+        } else if a.eq("-b") == 1 || a.eq("-t") == 1 {
+            continue
         } else {
             let _ = files.push(a)
         }
@@ -373,10 +378,15 @@ pub fn tek_md5sum(args: StrVec) -> i64 {
                     continue
                 }
                 let expected = t.slice(0, 32).to_lower()
-                let fname = t.slice(32, t.len()).trim()
+                var fname = t.slice(32, t.len()).trim()
+                if fname.starts_with("*") == 1 {
+                    fname = fname.slice(1, fname.len())
+                }
                 let b = buf_read_file(fname)
                 if b == 0 {
-                    let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    }
                     rc = 1
                     continue
                 }
@@ -385,11 +395,13 @@ pub fn tek_md5sum(args: StrVec) -> i64 {
                 let got = buf_to_str(out, 0, buf_len(out))
                 let _ = buf_free(b)
                 if got.eq(expected) == 1 {
-                    if quiet == 0 {
+                    if quiet == 0 && status_only == 0 {
                         let _ = stdout_write(f"{fname}: OK\n")
                     }
                 } else {
-                    let _ = stdout_write(f"{fname}: FAILED\n")
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{fname}: FAILED\n")
+                    }
                     rc = 1
                 }
             }
@@ -515,12 +527,17 @@ fn sha1_hash_buf(b: i64, out_hex: i64) -> i64 {
 pub fn tek_sha1sum(args: StrVec) -> i64 {
     var check_mode = 0
     var quiet = 0
+    var status_only = 0
     let files = svec_new()
     for a in args {
         if a.eq("-c") == 1 || a.eq("--check") == 1 {
             check_mode = 1
-        } else if a.eq("--quiet") == 1 || a.eq("--status") == 1 {
+        } else if a.eq("--quiet") == 1 {
             quiet = 1
+        } else if a.eq("--status") == 1 {
+            status_only = 1
+        } else if a.eq("-b") == 1 || a.eq("-t") == 1 {
+            continue
         } else {
             let _ = files.push(a)
         }
@@ -539,10 +556,15 @@ pub fn tek_sha1sum(args: StrVec) -> i64 {
                     continue
                 }
                 let expected = t.slice(0, 40).to_lower()
-                let fname = t.slice(40, t.len()).trim()
+                var fname = t.slice(40, t.len()).trim()
+                if fname.starts_with("*") == 1 {
+                    fname = fname.slice(1, fname.len())
+                }
                 let b = buf_read_file(fname)
                 if b == 0 {
-                    let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    }
                     rc = 1
                     continue
                 }
@@ -551,11 +573,13 @@ pub fn tek_sha1sum(args: StrVec) -> i64 {
                 let got = buf_to_str(out, 0, buf_len(out))
                 let _ = buf_free(b)
                 if got.eq(expected) == 1 {
-                    if quiet == 0 {
+                    if quiet == 0 && status_only == 0 {
                         let _ = stdout_write(f"{fname}: OK\n")
                     }
                 } else {
-                    let _ = stdout_write(f"{fname}: FAILED\n")
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{fname}: FAILED\n")
+                    }
                     rc = 1
                 }
             }
@@ -880,6 +904,8 @@ fn b3_hash_buf(b: i64, out_bytes: i64, out_hex: i64) -> i64 {
 
 pub fn tek_b3sum(args: StrVec) -> i64 {
     var check_mode = 0
+    var quiet = 0
+    var status_only = 0
     var out_len = 32
     let files = svec_new()
     var i = 0
@@ -887,6 +913,10 @@ pub fn tek_b3sum(args: StrVec) -> i64 {
         let a = args.get(i)
         if a.eq("-c") == 1 || a.eq("--check") == 1 {
             check_mode = 1
+        } else if a.eq("--quiet") == 1 {
+            quiet = 1
+        } else if a.eq("--status") == 1 {
+            status_only = 1
         } else if (a.eq("-l") == 1 || a.eq("--length") == 1) && i + 1 < args.len() {
             i = i + 1
             out_len = args.get(i).to_i64(32)
@@ -913,10 +943,15 @@ pub fn tek_b3sum(args: StrVec) -> i64 {
                     continue
                 }
                 let expected = t.slice(0, sp).to_lower()
-                let fname = t.slice(sp, t.len()).trim()
+                var fname = t.slice(sp, t.len()).trim()
+                if fname.starts_with("*") == 1 {
+                    fname = fname.slice(1, fname.len())
+                }
                 let b = buf_read_file(fname)
                 if b == 0 {
-                    let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{fname}: FAILED open or read\n")
+                    }
                     rc = 1
                     continue
                 }
@@ -925,9 +960,13 @@ pub fn tek_b3sum(args: StrVec) -> i64 {
                 let got = buf_to_str(out, 0, buf_len(out))
                 let _ = buf_free(b)
                 if got.eq(expected) == 1 {
-                    let _ = stdout_write(f"{fname}: OK\n")
+                    if quiet == 0 && status_only == 0 {
+                        let _ = stdout_write(f"{fname}: OK\n")
+                    }
                 } else {
-                    let _ = stdout_write(f"{fname}: FAILED\n")
+                    if status_only == 0 {
+                        let _ = stdout_write(f"{fname}: FAILED\n")
+                    }
                     rc = 1
                 }
             }

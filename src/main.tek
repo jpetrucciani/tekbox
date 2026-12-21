@@ -44,8 +44,85 @@ pub fn is_extended_applet(name: Str) -> i64 {
     if name.len() == 0 || name.contains(",") == 1 {
         return 0
     }
-    let hay = ",df,timeout,watch,curl,sh,ping,ip,traceroute,umount,chown,dmesg,chroot,nohup,"
+    let hay = ",uname,df,timeout,watch,curl,sh,ping,ip,traceroute,umount,chown,dmesg,chroot,nohup,"
     return hay.contains(f",{name},")
+}
+
+pub fn tail_wants_follow(args: StrVec) -> i64 {
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if a.eq("--") == 1 {
+            return 0
+        }
+        if a.eq("--follow") == 1 || a.starts_with("--follow=") == 1 {
+            return 1
+        }
+        if (a.eq("-n") == 1 || a.eq("-c") == 1) && i + 1 < args.len() {
+            i = i + 2
+            continue
+        }
+        if a.starts_with("-") == 1 && a.starts_with("--") == 0 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 102 || ch == 70 {
+                    return 1
+                }
+                if ch == 110 || ch == 99 {
+                    break
+                }
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+pub fn tail_normalize_follow_args(args: StrVec) -> StrVec {
+    let out = svec_new()
+    var stop_flags = 0
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if stop_flags == 0 && a.eq("--") == 1 {
+            stop_flags = 1
+            let _ = out.push(a)
+        } else if stop_flags == 0 && a.starts_with("-") == 1 && a.starts_with("--") == 0 && a.len() > 2 && a.starts_with("-n") == 0 && a.starts_with("-c") == 0 {
+            var k = 1
+            while k < a.len() {
+                let ch = a.byte_at(k)
+                if ch == 102 || ch == 70 {
+                    let _ = out.push("-f")
+                } else if ch == 110 || ch == 99 {
+                    let _ = out.push(f"-{a.slice(k, a.len())}")
+                    break
+                } else {
+                    let _ = out.push(f"-{a.slice(k, k + 1)}")
+                }
+                k = k + 1
+            }
+        } else if stop_flags == 0 && a.eq("-F") == 1 {
+            let _ = out.push("-f")
+        } else {
+            let _ = out.push(a)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+pub fn grep_wants_ext(args: StrVec) -> i64 {
+    var stop_flags = 0
+    for a in args {
+        if stop_flags == 0 && a.eq("--") == 1 {
+            stop_flags = 1
+        } else if stop_flags == 0 && a.starts_with("--color") == 1 {
+            return 1
+        }
+    }
+    return 0
 }
 
 pub fn supports_short_h_help(name: Str) -> i64 {
@@ -89,7 +166,47 @@ pub fn wants_applet_help(name: Str, args: StrVec) -> i64 {
 }
 
 pub fn tekbox_version() -> Str {
-    return "0.1.0"
+    return "0.2.0"
+}
+
+pub fn applet_help(name: Str) -> Str {
+    if name.eq("zstd") == 1 {
+        return "Usage: zstd [-d] [-c] [-o FILE] [-k] [--rm] [-f] [-q] [FILE...]\n\nCompress or decompress RFC 8878 Zstandard files with XXH64 checksums (512 MiB decode cap).\n\nOptions:\n  -d, --decompress   Decompress input\n  -c, --stdout       Write output to stdout\n  -o, --output FILE  Write output to FILE\n  -k, --keep         Keep input files (default)\n  --rm               Remove source file after successful write\n  -f, --force        Accepted for compatibility\n  -q, --quiet        Accepted for compatibility\n  -h, --help         Show this help\n"
+    }
+    if name.eq("unzstd") == 1 {
+        return "Usage: unzstd [-c] [-o FILE] [-k] [--rm] [-f] [-q] [FILE...]\n\nDecompress RFC 8878 Zstandard (.zst) files (equivalent to `zstd -d`; 512 MiB decode cap).\n\nOptions:\n  -c, --stdout       Write output to stdout\n  -o, --output FILE  Write output to FILE\n  -k, --keep         Keep input files (default)\n  --rm               Remove source file after successful write\n  -h, --help         Show this help\n"
+    }
+    if name.eq("zstdcat") == 1 {
+        return "Usage: zstdcat [FILE...]\n\nDecompress RFC 8878 Zstandard (.zst) files or stdin to stdout (equivalent to `zstd -dc`).\n\nOptions:\n  -h, --help         Show this help\n"
+    }
+    if name.eq("tar") == 1 {
+        return "Usage: tar [-c|-x|-t] [-z] [-v] [-f ARCHIVE] [-C DIR] [MEMBER...]\n\nCreate, list, or extract hardened POSIX ustar archives with GNU LongName/LongLink support (auto-detects gzip on read; 512 MiB cap).\n\nOptions:\n  -c                 Create a new archive\n  -x                 Extract files from an archive (confinement-verified)\n  -t                 List the contents of an archive\n  -z                 Compress/decompress through gzip\n  -v                 Verbosely list files processed (including -tvf)\n  -f ARCHIVE         Use archive file (or '-' for stdin/stdout)\n  -C DIR             Change to directory DIR before operating\n  -h, --help         Show this help\n"
+    }
+    if name.eq("grep") == 1 {
+        return "Usage: grep [-EFivnclLqwhHr] [-e PATTERN]... [--color=auto|always|never] [PATTERN] [FILE...]\n\nSearch files or stdin for matching lines using pure-.tek ERE/BRE regex or fast literal matching (-F).\n\nOptions:\n  -E, -P             Use extended regular expression matching\n  -F                 Interpret pattern as fixed literal string\n  -e PATTERN         Add a pattern (repeatable)\n  -i                 Ignore ASCII case distinctions\n  -v                 Select non-matching lines\n  -n                 Prefix output with 1-based line number\n  -c                 Print only a count of matching lines\n  -l                 Print only names of files with matches\n  -L                 Print only names of files without matches\n  -q                 Quiet; exit 0 immediately on first match\n  -w                 Match whole words only\n  -h                 Suppress filename prefix\n  -H                 Always print filename prefix\n  -r, -R             Search directories recursively\n  --color=MODE       Highlight matches (literal-only grep_ext fallback)\n  --help             Show this help\n"
+    }
+    if name.eq("diff") == 1 {
+        return "Usage: diff [-u] [-U N | --unified=N] [-q] [-i] FILE1 FILE2\n\nCompare two files line by line using LCS multi-hunk diff (exit 0 same, 1 differ, 2 error).\n\nOptions:\n  -u                 Output unified diff format (3 lines context)\n  -U N, --unified=N  Output unified diff with N lines of context\n  -q, --brief        Report only when files differ\n  -i                 Ignore ASCII case differences\n  -h, --help         Show this help\n"
+    }
+    if name.eq("du") == 1 {
+        return "Usage: du [-shab] [-d DEPTH | --max-depth=DEPTH] [PATH...]\n\nEstimate apparent file and directory space usage recursively bottom-up.\n\nOptions:\n  -s                 Display only a total for each argument\n  -d, --max-depth=N  Print totals only for directories <= N levels deep\n  -a                 Write counts for all files, not just directories\n  -h                 Print sizes in human-readable format (K/M/G/T)\n  -b                 Print apparent sizes in bytes\n  --help             Show this help\n"
+    }
+    if name.eq("touch") == 1 {
+        return "Usage: touch [-c] [-d @EPOCH] [-r REF] [--] FILE...\n\nCreate empty files and update access/modification timestamps.\n\nOptions:\n  -c, --no-create    Do not create missing files\n  -d, --date @EPOCH  Set timestamps to Unix epoch seconds\n  -r, --reference F  Use REF file's modification time\n  -h, --help         Show this help\n"
+    }
+    if name.eq("ln") == 1 {
+        return "Usage: ln [-s] [-f] [--] TARGET... LINK_NAME_OR_DIR\n\nMake POSIX hard links or symbolic links between files.\n\nOptions:\n  -s                 Make symbolic links instead of hard links\n  -f                 Remove existing destination files\n  -h, --help         Show this help\n"
+    }
+    if name.eq("ps") == 1 {
+        return "Usage: ps [-e|-A|-ef|aux] [-o COLS | --format COLS] [--sort=[+|-]COL]\n\nReport snapshot of running processes from /proc.\n\nOptions:\n  -e, -A             Select all processes\n  -ef                Full-format listing of all processes\n  aux, -aux          BSD-style listing (USER PID STAT RSS COMMAND)\n  -o, --format COLS  Custom columns (pid,ppid,uid,user,stat,state,rss,comm,cmd,args)\n  --sort=[+|-]COL    Sort by pid, ppid, uid, rss, comm, or user\n  -h, --help         Show this help\n"
+    }
+    if name.eq("split") == 1 {
+        return "Usage: split [-l LINES | -b BYTES] [-d] [-a LEN] [FILE [PREFIX]]\n\nSplit a file into pieces (default 1000 lines, prefix 'x'; auto-widens suffixes).\n\nOptions:\n  -l LINES           Put LINES lines per output file\n  -b BYTES           Put BYTES bytes per output file (supports K/M/G)\n  -d                 Use numeric suffixes (00, 01, ...)\n  -a, --suffix-length N  Use suffixes of length N (default 2)\n  -h, --help         Show this help\n"
+    }
+    if name.eq("expr") == 1 {
+        return "Usage: expr EXPRESSION\n\nEvaluate POSIX integer arithmetic, comparison, boolean, and string expressions (length, substr, index).\n\nOptions:\n  --help             Show this help\n"
+    }
+    return swiss_applet_help(name)
 }
 
 pub fn wants_applet_version(name: Str, args: StrVec) -> i64 {
@@ -117,7 +234,7 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
     needs { SysRaw }
 {
     if wants_applet_help(name, args) == 1 {
-        let _ = stdout_write(swiss_applet_help(name))
+        let _ = stdout_write(applet_help(name))
         let _ = stdout_flush()
         return 0
     }
@@ -169,10 +286,8 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
         return tek_head(args)
     }
     if name.eq("tail") == 1 {
-        for a in args {
-            if a.eq("-f") == 1 || a.eq("--follow") == 1 {
-                return sys_applet("tail_ext", args)
-            }
+        if tail_wants_follow(args) == 1 {
+            return sys_applet("tail_ext", tail_normalize_follow_args(args))
         }
         return tek_tail_static(args)
     }
@@ -240,9 +355,15 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
         return tek_whoami()
     }
     if name.eq("hostname") == 1 {
+        if fs_exists_str("/proc/sys/kernel/hostname") == 0 {
+            return sys_applet("hostname", args)
+        }
         return tek_hostname(args)
     }
     if name.eq("nproc") == 1 {
+        if fs_exists_str("/proc/cpuinfo") == 0 {
+            return sys_applet("nproc", args)
+        }
         return tek_nproc()
     }
     if name.eq("uptime") == 1 {
@@ -338,9 +459,6 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
     if name.eq("date") == 1 {
         return tek_date(args)
     }
-    if name.eq("uname") == 1 {
-        return tek_uname(args)
-    }
     if name.eq("id") == 1 {
         return tek_id(args)
     }
@@ -360,16 +478,7 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
         return tek_printf(args)
     }
     if name.eq("grep") == 1 {
-        var use_regex = 0
-        var fixed = 0
-        for ga in args {
-            if ga.eq("-F") == 1 {
-                fixed = 1
-            } else if ga.eq("-E") == 1 || ga.eq("-P") == 1 || ga.starts_with("--color") == 1 {
-                use_regex = 1
-            }
-        }
-        if use_regex == 1 && fixed == 0 {
+        if grep_wants_ext(args) == 1 {
             return sys_applet("grep_ext", args)
         }
         return tek_grep(args)
@@ -461,26 +570,8 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
     if name.eq("cat") == 1 {
         return app_cat(args)
     }
-    if name.eq("wc") == 1 {
-        return app_wc(args)
-    }
-    if name.eq("head") == 1 {
-        return app_head(args)
-    }
-    if name.eq("tail") == 1 {
-        return app_tail(args)
-    }
     if name.eq("sort") == 1 {
         return app_sort(args)
-    }
-    if name.eq("uniq") == 1 {
-        return app_uniq(args)
-    }
-    if name.eq("cut") == 1 {
-        return app_cut(args)
-    }
-    if name.eq("grep") == 1 {
-        return app_grep(args)
     }
     if name.eq("tee") == 1 {
         return app_tee(args)
@@ -503,9 +594,6 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
     if name.eq("find") == 1 {
         return app_find(args)
     }
-    if name.eq("cp") == 1 {
-        return app_cp(args)
-    }
     if name.eq("mv") == 1 {
         return app_mv(args)
     }
@@ -517,9 +605,6 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
     }
     if name.eq("chmod") == 1 {
         return app_chmod(args)
-    }
-    if name.eq("sha256sum") == 1 {
-        return app_sha256sum(args)
     }
     if name.eq("basename") == 1 {
         return app_basename(args)
@@ -539,18 +624,6 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
     if name.eq("false") == 1 {
         return 1
     }
-    if name.eq("sponge") == 1 {
-        return app_sponge(args)
-    }
-    if name.eq("ts") == 1 {
-        return app_ts(args)
-    }
-    if name.eq("combine") == 1 {
-        return app_combine(args)
-    }
-    if name.eq("isutf8") == 1 {
-        return app_isutf8(args)
-    }
     if name.eq("chronic") == 1 {
         return app_chronic(args)
     }
@@ -563,62 +636,11 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
     if name.eq("mispipe") == 1 {
         return app_mispipe(args)
     }
-    if name.eq("errno") == 1 {
-        return app_errno(args)
-    }
     if name.eq("parallel") == 1 {
         return app_parallel(args)
     }
-    if name.eq("which") == 1 {
-        return app_which(args)
-    }
-    if name.eq("kill") == 1 {
-        return app_kill(args)
-    }
-    if name.eq("hex") == 1 || name.eq("xxd") == 1 {
-        return app_xxd(args)
-    }
-    if name.eq("file") == 1 {
-        return app_file(args)
-    }
-    if name.eq("ps") == 1 {
-        return app_ps(args)
-    }
-    if name.eq("base64") == 1 {
-        return app_base64(args)
-    }
-    if name.eq("base32") == 1 {
-        return app_base32(args)
-    }
-    if name.eq("base58") == 1 {
-        return app_base58(args)
-    }
-    if name.eq("dig") == 1 {
-        return app_dig(args)
-    }
-    if name.eq("tr") == 1 {
-        return app_tr(args)
-    }
-    if name.eq("tac") == 1 {
-        return app_tac(args)
-    }
     if name.eq("xargs") == 1 {
         return app_xargs(args)
-    }
-    if name.eq("du") == 1 {
-        return app_du(args)
-    }
-    if name.eq("sleep") == 1 {
-        return app_sleep(args)
-    }
-    if name.eq("touch") == 1 {
-        return app_touch(args)
-    }
-    if name.eq("ln") == 1 {
-        return app_ln(args)
-    }
-    if name.eq("realpath") == 1 {
-        return app_realpath(args)
     }
     let _ = eprint_str(f"tekbox: unknown applet `{name}` (try `tekbox --list`)")
     return 127
@@ -630,7 +652,7 @@ pub fn build_tekbox_cli() -> i64 {
     let _ = cli_opt(app, "install", "", "Install BusyBox-style symlinks for all 130 applets into DIR", "")
     let _ = cli_subcmd(app, "help", "Display detailed usage & flags for any applet (`tekbox help <applet>`)")
     let _ = cli_subcmd(app, "cat", "Concatenate and print files")
-    let _ = cli_subcmd(app, "wc", "Count lines, words, bytes, and max line length (AVX2)")
+    let _ = cli_subcmd(app, "wc", "Count lines, words, bytes, and max line length (-l, -w, -c, -L)")
     let _ = cli_subcmd(app, "head", "Output the first lines or bytes of files")
     let _ = cli_subcmd(app, "tail", "Output the last lines or bytes of files (supports -f)")
     let _ = cli_subcmd(app, "sort", "Sort lines of text files (-k, -t, -n, -r, -u, -f, -c, -o)")
@@ -650,10 +672,10 @@ pub fn build_tekbox_cli() -> i64 {
     let _ = cli_subcmd(app, "rm", "Remove files or directories (-r, -f)")
     let _ = cli_subcmd(app, "mkdir", "Create directories (-p)")
     let _ = cli_subcmd(app, "chmod", "Change file permissions (octal)")
-    let _ = cli_subcmd(app, "sha256sum", "Compute or check SHA-256 digests (SHA-NI + -c)")
-    let _ = cli_subcmd(app, "md5sum", "Compute or check MD5 digests (parallel + -c)")
-    let _ = cli_subcmd(app, "sha1sum", "Compute or check SHA-1 digests (parallel + -c)")
-    let _ = cli_subcmd(app, "sha512sum", "Compute or check SHA-512 digests (parallel + -c)")
+    let _ = cli_subcmd(app, "sha256sum", "Compute or check SHA-256 digests (-c, --quiet, --status)")
+    let _ = cli_subcmd(app, "md5sum", "Compute or check MD5 digests (-c, --quiet, --status)")
+    let _ = cli_subcmd(app, "sha1sum", "Compute or check SHA-1 digests (-c, --quiet, --status)")
+    let _ = cli_subcmd(app, "sha512sum", "Compute or check SHA-512 digests (-c, --quiet, --status)")
     let _ = cli_subcmd(app, "cksum", "Print POSIX CRC-32 checksum and byte count")
     let _ = cli_subcmd(app, "basename", "Strip directory from path")
     let _ = cli_subcmd(app, "dirname", "Strip last component from path")
@@ -677,8 +699,8 @@ pub fn build_tekbox_cli() -> i64 {
     let _ = cli_subcmd(app, "xxd", "Hex dump or reverse hex to binary")
     let _ = cli_subcmd(app, "file", "Determine file type via magic bytes & UTF-8 check")
     let _ = cli_subcmd(app, "ps", "Report snapshot of running processes (-o, --sort)")
-    let _ = cli_subcmd(app, "base64", "Base64 encode or decode data (parallel mmap)")
-    let _ = cli_subcmd(app, "base32", "Base32 encode or decode data (parallel mmap)")
+    let _ = cli_subcmd(app, "base64", "Base64 encode or decode data (-d, -w)")
+    let _ = cli_subcmd(app, "base32", "Base32 encode or decode data (-d, -w)")
     let _ = cli_subcmd(app, "base58", "Base58 encode or decode data (Bitcoin/Solana/IPFS)")
     let _ = cli_subcmd(app, "dig", "Zero-dep RFC 1035 DNS lookup utility")
     let _ = cli_subcmd(app, "tr", "Translate, squeeze, or delete characters")
@@ -713,8 +735,8 @@ pub fn build_tekbox_cli() -> i64 {
     let _ = cli_subcmd(app, "split", "Split a file into pieces by lines or bytes")
     let _ = cli_subcmd(app, "nc", "Netcat TCP/UDP client, listener, and port probe")
     let _ = cli_subcmd(app, "curl", "HTTP/HTTPS client with pure-Rust rustls TLS")
-    let _ = cli_subcmd(app, "jq", "Command-line JSON processor (-r, -c, -s, -n, -R, -e, -S, --arg)")
-    let _ = cli_subcmd(app, "gzip", "Compress or decompress .gz files (pure-Rust DEFLATE/gzip)")
+    let _ = cli_subcmd(app, "jq", "Command-line JSON processor (-r, -c, -s, -n, -R, -e, -S, -j, --arg, --argjson)")
+    let _ = cli_subcmd(app, "gzip", "Compress or decompress .gz files (pure-.tek RFC 1951/1952 DEFLATE/gzip)")
     let _ = cli_subcmd(app, "gunzip", "Decompress .gz files (equivalent to gzip -d)")
     let _ = cli_subcmd(app, "zcat", "Decompress .gz files to stdout (equivalent to gzip -dc)")
     let _ = cli_subcmd(app, "tar", "Create, list, or extract POSIX tar/tar.gz archives")
@@ -729,12 +751,12 @@ pub fn build_tekbox_cli() -> i64 {
     let _ = cli_subcmd(app, "awk", "Pattern scanning & text processing (-F, BEGIN/END, $1..$N, arrays)")
     let _ = cli_subcmd(app, "uuid", "Generate RFC 9562 UUIDv4 or time-ordered UUIDv7 identifiers")
     let _ = cli_subcmd(app, "jwt", "Decode JWT header/payload and inspect expiry status")
-    let _ = cli_subcmd(app, "serve", "Instant zero-dep static HTTP/1.1 file server")
-    let _ = cli_subcmd(app, "b3sum", "Compute or verify BLAKE3 hashes (parallel Merkle tree)")
+    let _ = cli_subcmd(app, "serve", "Zero-dep static HTTP/1.1 file server")
+    let _ = cli_subcmd(app, "b3sum", "Compute or verify BLAKE3 hashes (-l, -c, --quiet, --status)")
     let _ = cli_subcmd(app, "sh", "POSIX-compatible shell with readline editing, Ctrl-R history, Tab completion & standalone applets")
     let _ = cli_subcmd(app, "test", "Evaluate POSIX conditional expressions (file/string/integer)")
     let _ = cli_subcmd(app, "[", "Evaluate POSIX conditional expressions (bracket form)")
-    let _ = cli_subcmd(app, "expr", "Evaluate POSIX arithmetic, comparison, and regex expressions")
+    let _ = cli_subcmd(app, "expr", "Evaluate POSIX arithmetic, comparison, and string expressions")
     let _ = cli_subcmd(app, "clear", "Clear terminal screen and scrollback")
     let _ = cli_subcmd(app, "tty", "Print filename of terminal connected to stdin")
     let _ = cli_subcmd(app, "ping", "Send ICMP echo (DGRAM/raw) or TCP (-T) probes to a host")
@@ -756,7 +778,7 @@ pub fn build_tekbox_cli() -> i64 {
     let _ = cli_subcmd(app, "chroot", "Run command with a special root directory")
     let _ = cli_subcmd(app, "nohup", "Run command immune to SIGHUP")
     let _ = cli_subcmd(app, "od", "Dump files in octal, hex, decimal, or character format")
-    let _ = cli_subcmd(app, "zstd", "Compress or decompress RFC 8878 Zstandard files (-d, -c, -k, --rm)")
+    let _ = cli_subcmd(app, "zstd", "Compress or decompress RFC 8878 Zstandard files (-d, -c, -o, -k, --rm)")
     let _ = cli_subcmd(app, "unzstd", "Decompress RFC 8878 Zstandard (.zst) files")
     let _ = cli_subcmd(app, "zstdcat", "Decompress Zstandard files to stdout")
     return app
@@ -782,7 +804,7 @@ pub fn main() -> i64
         if first.eq("help") == 1 {
             let target = cli_arg(1)
             if is_applet(target) == 1 {
-                let _ = stdout_write(swiss_applet_help(target))
+                let _ = stdout_write(applet_help(target))
                 let _ = stdout_flush()
                 return 0
             }
@@ -872,6 +894,7 @@ test "is_applet_and_sysraw_boundary" {
     assert_eq(is_extended_applet(""), 0)
     assert_eq(is_extended_applet("sh,ip"), 0)
     assert_eq(is_extended_applet("sh"), 1)
+    assert_eq(is_extended_applet("uname"), 1)
     assert_eq(is_extended_applet("ip"), 1)
     assert_eq(is_extended_applet("ping"), 1)
     assert_eq(is_extended_applet("curl"), 1)
@@ -908,10 +931,13 @@ test "help_flag_routing_and_wrapper_non_hijacking" {
     let echo_help = svec_new()
     let _ = echo_help.push("--help")
     assert_eq(wants_applet_help("echo", echo_help), 0)
+    assert_eq(applet_help("zstd").contains("Usage: zstd"), 1)
+    assert_eq(applet_help("unzstd").contains("Usage: unzstd"), 1)
+    assert_eq(applet_help("zstdcat").contains("Usage: zstdcat"), 1)
 }
 
 test "version_flag_routing_and_non_hijacking" {
-    assert_str_eq(tekbox_version(), "0.1.0")
+    assert(tekbox_version().len() > 0)
     let ver = svec_new()
     let _ = ver.push("--version")
     assert_eq(wants_applet_version("ls", ver), 1)
@@ -941,4 +967,37 @@ test "version_flag_routing_and_non_hijacking" {
     let _ = wrap_child.push("ls")
     let _ = wrap_child.push("--version")
     assert_eq(wants_applet_version("timeout", wrap_child), 0)
+    let toml = fs_read_str("tektite.toml")
+    if toml.len() > 0 {
+        let ver_s = tekbox_version()
+        assert_eq(toml.contains(f"version = \"{ver_s}\""), 1)
+    }
+}
+
+test "grep_and_tail_dispatch_routing" {
+    let tf1 = svec_new()
+    let _ = tf1.push("-fn")
+    let _ = tf1.push("20")
+    assert_eq(tail_wants_follow(tf1), 1)
+    let tf2 = svec_new()
+    let _ = tf2.push("-n")
+    let _ = tf2.push("10")
+    let _ = tf2.push("file.txt")
+    assert_eq(tail_wants_follow(tf2), 0)
+    let tf3 = svec_new()
+    let _ = tf3.push("--")
+    let _ = tf3.push("-f")
+    assert_eq(tail_wants_follow(tf3), 0)
+    let g1 = svec_new()
+    let _ = g1.push("--color=always")
+    let _ = g1.push("foo")
+    assert_eq(grep_wants_ext(g1), 1)
+    let g2 = svec_new()
+    let _ = g2.push("-Ei")
+    let _ = g2.push("foo|bar")
+    assert_eq(grep_wants_ext(g2), 0)
+    let g3 = svec_new()
+    let _ = g3.push("--")
+    let _ = g3.push("--color=always")
+    assert_eq(grep_wants_ext(g3), 0)
 }

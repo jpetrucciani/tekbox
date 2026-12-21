@@ -303,11 +303,50 @@ pub fn tek_dig(args: StrVec) -> i64 {
             let exch = dns_decode_name(resp, rdata_off + 2, tmp_p)
             let _ = arr_free(tmp_p)
             rdata = f"{pref} {exch}"
-        } else if atype == 16 && rdlen >= 1 {
-            let tlen = buf_get(resp, rdata_off)
-            if 1 + tlen <= rdlen {
-                rdata = f"\"{buf_to_str(resp, rdata_off + 1, tlen)}\""
+        } else if atype == 6 && rdlen >= 22 {
+            let tmp_p = arr_new(1)
+            let _ = arr_push(tmp_p, rdata_off)
+            let mname = dns_decode_name(resp, rdata_off, tmp_p)
+            let p2 = arr_get(tmp_p, 0)
+            var rname = "."
+            var p3 = -1
+            if p2 >= 0 && p2 < rdata_off + rdlen {
+                rname = dns_decode_name(resp, p2, tmp_p)
+                p3 = arr_get(tmp_p, 0)
             }
+            let _ = arr_free(tmp_p)
+            if p3 >= 0 && p3 + 20 <= rdata_off + rdlen {
+                let serial = buf_read_u32_be(resp, p3)
+                let refresh = buf_read_u32_be(resp, p3 + 4)
+                let retry = buf_read_u32_be(resp, p3 + 8)
+                let expire = buf_read_u32_be(resp, p3 + 12)
+                let minimum = buf_read_u32_be(resp, p3 + 16)
+                rdata = f"{mname} {rname} {serial} {refresh} {retry} {expire} {minimum}"
+            } else {
+                rdata = f"{mname} {rname}"
+            }
+        } else if atype == 16 && rdlen >= 1 {
+            let tb = buf_new(rdlen + 16)
+            var tp = rdata_off
+            let tend = rdata_off + rdlen
+            var first_t = 1
+            while tp < tend {
+                let tlen = buf_get(resp, tp)
+                tp = tp + 1
+                if tp + tlen > tend {
+                    break
+                }
+                if first_t == 0 {
+                    let _ = buf_push(tb, 32)
+                }
+                let _ = buf_push(tb, 34)
+                let _ = buf_push_buf(tb, resp, tp, tlen)
+                let _ = buf_push(tb, 34)
+                first_t = 0
+                tp = tp + tlen
+            }
+            rdata = buf_to_str(tb, 0, buf_len(tb))
+            let _ = buf_free(tb)
         }
         if short_mode == 1 {
             let _ = stdout_write(f"{rdata}\n")
@@ -447,6 +486,28 @@ fn url_decode_path(raw: Str) -> Str {
     let _ = buf_free(out)
     let _ = buf_free(b)
     return s
+}
+
+fn serve_url_encode_segment(s: Str) -> Str {
+    let b = buf_from_str(s)
+    let n = buf_len(b)
+    let out = buf_new(n + 16)
+    var i = 0
+    while i < n {
+        let c = buf_get(b, i)
+        let unreserved = c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 95 || c == 126
+        if unreserved {
+            let _ = buf_push(out, c)
+        } else {
+            let _ = buf_push(out, 37)
+            let _ = buf_push_hex_u8(out, c)
+        }
+        i = i + 1
+    }
+    let res = buf_to_str(out, 0, buf_len(out))
+    let _ = buf_free(out)
+    let _ = buf_free(b)
+    return res
 }
 
 fn serve_hex_digit(v: i64) -> i64 {
@@ -852,9 +913,36 @@ pub fn tek_serve(args: StrVec) -> i64 {
                         let html = buf_new(1024)
                         let esc_title = html_escape_str(decoded)
                         let _ = buf_push_str(html, f"<!doctype html><html><head><title>Index of {esc_title}</title></head><body><h1>Index of {esc_title}</h1><ul>")
-                        for entry in fs_readdir(real_cand) {
-                            let esc_e = html_escape_str(entry)
-                            let _ = buf_push_str(html, f"<li><a href=\"{esc_e}\">{esc_e}</a></li>")
+                        let dir_entries = fs_readdir(real_cand)
+                        let _ = dir_entries.sort()
+                        var enc_base = "/"
+                        if rel.len() > 0 {
+                            let seg_n = rel.split_count("/")
+                            let bb = buf_new(rel.len() + 16)
+                            let _ = buf_push(bb, 47)
+                            var si = 0
+                            while si < seg_n {
+                                let seg = rel.split_get("/", si)
+                                if seg.len() > 0 {
+                                    let _ = buf_push_str(bb, serve_url_encode_segment(seg))
+                                    let _ = buf_push(bb, 47)
+                                }
+                                si = si + 1
+                            }
+                            enc_base = buf_to_str(bb, 0, buf_len(bb))
+                            let _ = buf_free(bb)
+                        }
+                        for entry in dir_entries {
+                            let full_e = path_join(real_cand, entry)
+                            var disp_e = entry
+                            var slash_s = ""
+                            if fs_stat_is_dir(full_e) == 1 {
+                                disp_e = f"{entry}/"
+                                slash_s = "/"
+                            }
+                            let esc_e = html_escape_str(disp_e)
+                            let enc_e = serve_url_encode_segment(entry)
+                            let _ = buf_push_str(html, f"<li><a href=\"{enc_base}{enc_e}{slash_s}\">{esc_e}</a></li>")
                         }
                         let _ = buf_push_str(html, "</ul></body></html>")
                         let body = buf_to_str(html, 0, buf_len(html))
@@ -1100,4 +1188,5 @@ test "serve_url_decode_html_escape_and_mime" {
     assert_str_eq(mime_for_path("index.html"), "text/html; charset=utf-8")
     assert_str_eq(mime_for_path("data.json"), "application/json; charset=utf-8")
     assert_str_eq(mime_for_path("app.wasm"), "application/wasm")
+    assert_str_eq(serve_url_encode_segment("a b#c?d%e.txt"), "a%20b%23c%3fd%25e.txt")
 }

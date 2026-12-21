@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide covers installing `tekbox`, using subcommand and BusyBox symlink modes, generating shell completions and manpages, and building or verifying from source.
+Install `tekbox`, run applets in subcommand or BusyBox symlink mode, generate shell completions and manpages, or drop the static binary into a `FROM scratch` container.
 
 ## Install
 
@@ -24,12 +24,13 @@ nix-build -A pkg
 ./result/bin/tekbox --version
 ```
 
-### Local Static Musl Build
+### Local Build Inside the Pinned Devshell
 
 The repository ships a `nixup`-managed `default.nix` and `.envrc` pinning the Tektite compiler and static musl toolchain:
 
 ```bash
 direnv allow
+# Linux (static musl ELF); on macOS omit `--static`
 tektite build --release --static --bin tekbox . -o target/release/tekbox
 ```
 
@@ -45,7 +46,7 @@ Invoke any of the 130 applets directly as a subcommand:
 tekbox ls -la
 tekbox wc -l src/main.tek
 tekbox sha256sum tektite.toml
-tekbox jq -r '.name' data.json
+printf '{"name":"tekbox"}\n' | tekbox jq -r '.name'
 tekbox sh
 ```
 
@@ -57,24 +58,25 @@ tekbox sh
 tekbox --install ~/.local/bin
 ```
 
-### Help, Completions & Manpage
+### Help, Completions, Manpage & MCP Server
 
 ```bash
-tekbox --version
-tekbox --list
+tekbox -V                               # or: --version
+tekbox -l                               # or: --list
 tekbox help tar
 tekbox tar --help
-tekbox --completions bash > tekbox.bash
+tekbox --completions bash > tekbox.bash # also: zsh, fish, nushell, powershell
 tekbox --completions zsh > _tekbox
 tekbox --completions fish > tekbox.fish
 tekbox --manpage > tekbox.1
+tekbox --mcp-serve                      # JSON-RPC 2.0 MCP tool server on stdio
 ```
 
 ---
 
 ## Container Drop-In (`FROM scratch`)
 
-On Linux (`x86_64` and `aarch64`), `tekbox` links statically against musl with zero dynamic dependencies (`ldd` reports a static binary). You can copy it directly into a `FROM scratch` or distroless image:
+On Linux (`x86_64` and `aarch64`), `tekbox` links statically against musl with zero dynamic dependencies (`ldd` reports a static binary). Copy it directly into a `FROM scratch` or distroless image:
 
 ```dockerfile
 FROM scratch
@@ -86,30 +88,10 @@ Inside `/tekbox sh`, all 130 built-in applets are available automatically even w
 
 ---
 
-## Test, Benchmark & Verify
-
-Run the full validation suite inside the pinned Nix devshell (`direnv allow` or `nix-shell default.nix --pure`):
-
-```bash
-# Static checks, formatting, lint, and Tektite unit/integration tests
-tektite check . && tektite lint . && tektite test . && jfmt --ci
-
-# Build static musl release binary and run E2E binary smoke tests
-tektite build --release --static --bin tekbox . -o target/release/tekbox
-python3 tests/smoke_binary.py target/release/tekbox
-
-# Comparative exact-parity benchmarks against host tools
-python3 benches/compare_applets.py --tekbox target/release/tekbox --size-mb 8
-
-# Exhaustive TLA+ model checking + mutation-kill verification
-./scripts/verify-tla.sh
-```
-
----
-
 ## Next Steps
 
-- [All 130 Applets](/applets) — complete applet reference and `SysRaw` capability boundary
+- [All 130 Applets](/applets) — complete applet reference, flags, and caveats
 - [Injectable POSIX Shell](/shell) — readline shortcuts, Tab completion, `PATH=""` fallback, and POSIX scripting
+- [Development & Verification](/development) — running formatters, lint, tests, benchmarks, and TLA+ checks
 - [Benchmarks](/BENCHMARKS) — exact-parity timings across 19 workloads and inline microbenchmarks
 - [Formal Verification (TLA+)](/VERIFICATION) — `everystate` state-machine proofs and mutation-kill checks

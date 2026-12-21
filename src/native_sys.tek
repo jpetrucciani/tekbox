@@ -335,9 +335,17 @@ pub fn tek_dd(args: StrVec) -> i64 {
         let _ = buf_write_stdout(out)
     }
     if status_none == 0 {
-        let full = copied / ibs
-        let part = 0
-        let _ = eprint_str(f"{full}+{part} records in\n{full}+{part} records out\n{copied} bytes copied")
+        let in_full = avail / ibs
+        var in_part = 0
+        if avail % ibs != 0 {
+            in_part = 1
+        }
+        let out_full = copied / obs
+        var out_part = 0
+        if copied % obs != 0 {
+            out_part = 1
+        }
+        let _ = eprint_str(f"{in_full}+{in_part} records in\n{out_full}+{out_part} records out\n{copied} bytes copied")
     }
     let _ = buf_free(out)
     let _ = buf_free(inp)
@@ -479,8 +487,11 @@ pub fn tek_ln(args: StrVec) -> i64 {
     var sym = 0
     var force = 0
     let pos = svec_new()
+    var stop_flags = 0
     for a in args {
-        if a.starts_with("-") == 1 && a.len() > 1 && pos.len() == 0 {
+        if stop_flags == 0 && a.eq("--") == 1 {
+            stop_flags = 1
+        } else if stop_flags == 0 && a.starts_with("-") == 1 && a.len() > 1 && pos.len() == 0 {
             var k = 1
             while k < a.len() {
                 let ch = a.byte_at(k)
@@ -499,35 +510,119 @@ pub fn tek_ln(args: StrVec) -> i64 {
         let _ = eprint_str("ln: missing file operand")
         return 1
     }
-    let src = pos.get(0)
-    let dst = pos.get(1)
-    if force == 1 {
-        let _ = fs_remove(dst)
-    }
-    if sym == 1 {
-        if fs_symlink(src, dst) == 0 {
-            let _ = eprint_str(f"ln: failed to create symbolic link '{dst}'")
-            return 1
-        }
-        return 0
-    }
-    if fs_copy(src, dst) == 0 {
-        let _ = eprint_str(f"ln: failed to link '{src}' -> '{dst}'")
+    let dst = pos.get(pos.len() - 1)
+    let dst_is_dir = fs_stat_is_dir(dst)
+    if pos.len() > 2 && dst_is_dir == 0 {
+        let _ = eprint_str(f"ln: target '{dst}' is not a directory")
         return 1
     }
-    return 0
+    var rc = 0
+    var i = 0
+    while i < pos.len() - 1 {
+        let src = pos.get(i)
+        var target = dst
+        if dst_is_dir == 1 {
+            target = path_join(dst, path_basename(src))
+        }
+        if force == 1 {
+            let _ = fs_remove(target)
+        }
+        if sym == 1 {
+            if fs_symlink(src, target) == 0 {
+                let _ = eprint_str(f"ln: failed to create symbolic link '{target}'")
+                rc = 1
+            }
+        } else {
+            if fs_link(src, target) != 0 {
+                let _ = eprint_str(f"ln: failed to create hard link '{target}' => '{src}'")
+                rc = 1
+            }
+        }
+        i = i + 1
+    }
+    return rc
 }
 
 pub fn tek_touch(args: StrVec) -> i64 {
-    var rc = 0
-    for a in args {
-        if a.starts_with("-") == 1 {
-            continue
-        }
-        if fs_exists_str(a) == 0 {
-            let _ = fs_write_str(a, "")
+    var no_create = 0
+    var has_custom_ts = 0
+    var custom_ts = 0
+    var ref_path = ""
+    let paths = svec_new()
+    var stop_flags = 0
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if stop_flags == 0 && a.eq("--") == 1 {
+            stop_flags = 1
+        } else if stop_flags == 0 && (a.eq("-c") == 1 || a.eq("--no-create") == 1) {
+            no_create = 1
+        } else if stop_flags == 0 && (a.eq("-r") == 1 || a.eq("--reference") == 1) && i + 1 < args.len() {
+            i = i + 1
+            ref_path = args.get(i)
+        } else if stop_flags == 0 && a.starts_with("--reference=") == 1 {
+            ref_path = a.slice(12, a.len())
+        } else if stop_flags == 0 && (a.eq("-d") == 1 || a.eq("--date") == 1) && i + 1 < args.len() {
+            i = i + 1
+            let ds = args.get(i)
+            if ds.starts_with("@") == 1 {
+                custom_ts = ds.slice(1, ds.len()).to_i64(0)
+                has_custom_ts = 1
+            } else {
+                custom_ts = ds.to_i64(0)
+                has_custom_ts = 1
+            }
+        } else if stop_flags == 0 && a.starts_with("--date=") == 1 {
+            let ds = a.slice(7, a.len())
+            if ds.starts_with("@") == 1 {
+                custom_ts = ds.slice(1, ds.len()).to_i64(0)
+            } else {
+                custom_ts = ds.to_i64(0)
+            }
+            has_custom_ts = 1
+        } else if stop_flags == 0 && a.starts_with("-") == 1 && a.len() > 1 {
+            var k = 1
+            while k < a.len() {
+                if a.byte_at(k) == 99 {
+                    no_create = 1
+                }
+                k = k + 1
+            }
         } else {
-            let _ = fs_append_str(a, "")
+            let _ = paths.push(a)
+        }
+        i = i + 1
+    }
+    if paths.len() == 0 {
+        let _ = eprint_str("touch: missing file operand")
+        return 1
+    }
+    var ts = unix_time_ms() / 1000
+    if ref_path.len() > 0 {
+        if fs_exists_str(ref_path) == 0 {
+            let _ = eprint_str(f"touch: failed to get attributes of '{ref_path}': No such file or directory")
+            return 1
+        }
+        ts = fs_stat_mtime(ref_path)
+    } else if has_custom_ts == 1 {
+        ts = custom_ts
+    }
+    var rc = 0
+    for p in paths {
+        if fs_exists_str(p) == 0 {
+            if no_create == 1 {
+                continue
+            }
+            let _ = fs_write_str(p, "")
+            if fs_exists_str(p) == 0 {
+                let _ = eprint_str(f"touch: cannot touch '{p}'")
+                rc = 1
+                continue
+            }
+        }
+        if fs_utimes(p, ts, ts) != 0 {
+            let _ = eprint_str(f"touch: setting times of '{p}' failed")
+            rc = 1
         }
     }
     return rc
@@ -1269,13 +1364,71 @@ pub fn tek_which(args: StrVec) -> i64 {
     return rc
 }
 
+fn du_emit_entry(bytes: i64, path: Str, human: i64, bytes_mode: i64) -> i64 {
+    if human == 1 {
+        let hs = fmt_human_kib((bytes + 1023) / 1024)
+        let _ = stdout_write(f"{hs}\t{path}\n")
+    } else if bytes_mode == 1 {
+        let _ = stdout_write(f"{bytes}\t{path}\n")
+    } else {
+        let kb = (bytes + 1023) / 1024
+        let _ = stdout_write(f"{kb}\t{path}\n")
+    }
+    return 0
+}
+
+fn du_walk_dir(dir: Str, depth: i64, max_depth: i64, show_all: i64, summary: i64, human: i64, bytes_mode: i64) -> i64 {
+    if depth >= 256 {
+        return 0
+    }
+    let entries = fs_readdir(dir)
+    let _ = entries.sort()
+    var tot = 0
+    for name in entries {
+        let full = path_join(dir, name)
+        if fs_stat_is_symlink(full) == 1 {
+            let sz = fs_stat_size(full)
+            if sz > 0 {
+                tot = tot + sz
+                if summary == 0 && show_all == 1 && (max_depth < 0 || depth + 1 <= max_depth) {
+                    let _ = du_emit_entry(sz, full, human, bytes_mode)
+                }
+            }
+        } else if fs_stat_is_dir(full) == 1 {
+            let sub_sz = du_walk_dir(full, depth + 1, max_depth, show_all, summary, human, bytes_mode)
+            tot = tot + sub_sz
+            if summary == 0 && (max_depth < 0 || depth + 1 <= max_depth) {
+                let _ = du_emit_entry(sub_sz, full, human, bytes_mode)
+            }
+        } else {
+            let sz = fs_stat_size(full)
+            if sz > 0 {
+                tot = tot + sz
+                if summary == 0 && show_all == 1 && (max_depth < 0 || depth + 1 <= max_depth) {
+                    let _ = du_emit_entry(sz, full, human, bytes_mode)
+                }
+            }
+        }
+    }
+    return tot
+}
+
 pub fn tek_du(args: StrVec) -> i64 {
     var summary = 0
     var bytes_mode = 0
     var human = 0
+    var show_all = 0
+    var max_depth = -1
     let paths = svec_new()
-    for a in args {
-        if a.starts_with("-") == 1 && a.len() > 1 {
+    var i = 0
+    while i < args.len() {
+        let a = args.get(i)
+        if (a.eq("-d") == 1 || a.eq("--max-depth") == 1) && i + 1 < args.len() {
+            i = i + 1
+            max_depth = args.get(i).to_i64(-1)
+        } else if a.starts_with("--max-depth=") == 1 {
+            max_depth = a.slice(12, a.len()).to_i64(-1)
+        } else if a.starts_with("-") == 1 && a.len() > 1 {
             var k = 1
             while k < a.len() {
                 let ch = a.byte_at(k)
@@ -1285,45 +1438,39 @@ pub fn tek_du(args: StrVec) -> i64 {
                     bytes_mode = 1
                 } else if ch == 104 {
                     human = 1
+                } else if ch == 97 {
+                    show_all = 1
                 }
                 k = k + 1
             }
         } else {
             let _ = paths.push(a)
         }
+        i = i + 1
     }
     if paths.len() == 0 {
         let _ = paths.push(".")
     }
+    var rc = 0
     for root in paths {
+        if fs_exists_str(root) == 0 {
+            let _ = eprint_str(f"du: cannot access '{root}': No such file or directory")
+            rc = 1
+            continue
+        }
         var tot = 0
-        if fs_stat_is_dir(root) == 1 {
-            let all = fs_walk(root)
-            for p in all {
-                let sz = fs_stat_size(p)
-                if sz > 0 {
-                    tot = tot + sz
-                }
-            }
+        if fs_stat_is_dir(root) == 1 && fs_stat_is_symlink(root) == 0 {
+            tot = du_walk_dir(root, 0, max_depth, show_all, summary, human, bytes_mode)
         } else {
             tot = fs_stat_size(root)
             if tot < 0 {
                 tot = 0
             }
         }
-        if human == 1 {
-            let hs = fmt_human_kib((tot + 1023) / 1024)
-            let _ = stdout_write(f"{hs}\t{root}\n")
-        } else if bytes_mode == 1 {
-            let _ = stdout_write(f"{tot}\t{root}\n")
-        } else {
-            let kb = (tot + 1023) / 1024
-            let _ = stdout_write(f"{kb}\t{root}\n")
-        }
-        let _ = summary
+        let _ = du_emit_entry(tot, root, human, bytes_mode)
     }
     let _ = stdout_flush()
-    return 0
+    return rc
 }
 
 fn cp_recursive_depth(src: Str, dst: Str, recursive: i64, depth: i64) -> i64 {

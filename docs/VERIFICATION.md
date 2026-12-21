@@ -14,25 +14,25 @@
 
 ### 1. `TarExtraction` (`tla/TarExtraction.tla`)
 
-- **`OpenArchive`** -> `tek_tar` (`src/native_archive.tek:1327-1356`): reads archive buffer and resolves `root_real`.
-- **`ExtractTraversalEntry`** -> `tar_sanitize_rel` (`src/native_archive.tek:1122-1141`, `1420-1425`): strips leading `./` and rejects empty, absolute, or `..` segments.
-- **`ExtractUnderSub`** -> `tar_parent_confined` + fail-closed `fs_realpath(parent)` check (`src/native_archive.tek:1098-1120`, `1465-1479`).
-- **`ExtractRegularOverF1`** -> pre-existing symlink unlink before `buf_write_file` (`src/native_archive.tek:1480-1486`).
-- **`ExtractUnsafeSymlink` / `ExtractSafeSymlink`** -> symlink target and parent confinement guards (`src/native_archive.tek:1440-1463`).
+- **`OpenArchive`** -> `tek_tar` (`src/native_archive.tek:1442-1469`): reads archive buffer and resolves `root_real`.
+- **`ExtractTraversalEntry`** -> `tar_sanitize_rel` (`src/native_archive.tek:1122-1141`, `1551-1556`): strips leading `./` and rejects empty, absolute, or `..` segments.
+- **`ExtractUnderSub`** -> `tar_parent_confined` + fail-closed `fs_realpath(parent)` check (`src/native_archive.tek:1098-1120`, `1599-1613`).
+- **`ExtractRegularOverF1`** -> pre-existing symlink unlink before `buf_write_file` (`src/native_archive.tek:1614-1620`).
+- **`ExtractUnsafeSymlink` / `ExtractSafeSymlink`** -> symlink target and parent confinement guards (`src/native_archive.tek:1571-1597`).
 - **Assumptions & exclusions:** Models single-process extraction against arbitrary pre-existing symlinks in the target directory. Does not model concurrent OS-level TOCTOU symlink swaps by another process between `fs_realpath` and `buf_write_file` (which would require `openat2(..., RESOLVE_BENEATH)`).
 
 ### 2. `ServeConfinement` (`tla/ServeConfinement.tla`)
 
-- **`BindListen`** -> `net_tcp_listen` + `buf_new(8192)` (`src/native_net.tek:732-769`).
-- **`AcceptRequest` / `HandleRequest`** -> method guard (`GET`/`HEAD` only -> 405), NUL guard (`__BAD_NUL__` -> 400), `..` guard (-> 403), fail-closed `fs_realpath` confinement on target file and `404.html` (`src/native_net.tek:796-905`).
-- **`FinishStreaming` / `CloseClient` / `ExitServer`** -> chunked send, `buf_free(fdata)`, `net_close(cfd)`, `buf_free(req_buf)`, `net_close(lfd)` (`src/native_net.tek:880-922`).
+- **`BindListen`** -> `net_tcp_listen` + `buf_new(8192)` (`src/native_net.tek:793-830`).
+- **`AcceptRequest` / `HandleRequest`** -> method guard (`GET`/`HEAD` only -> 405), NUL guard (`__BAD_NUL__` -> 400), `..` guard (-> 403), fail-closed `fs_realpath` confinement on target file and `404.html` (`src/native_net.tek:862-993`).
+- **`FinishStreaming` / `CloseClient` / `ExitServer`** -> chunked send, `buf_free(fdata)`, `net_close(cfd)`, `buf_free(req_buf)`, `net_close(lfd)` (`src/native_net.tek:968-1010`).
 - **Assumptions & exclusions:** Models sequential connection handling matching `tek_serve`'s single-threaded accept loop. Assumes kernel `net_tcp_accept` returns promptly or interrupts on `SIGINT`/`SIGTERM` (blocked syscalls without `SA_RESTART` interruption are outside the model).
 
 ### 3. `CodecSafeReplace` (`tla/CodecSafeReplace.tla`)
 
-- **`ReadOk` / `ReadFail`** -> `buf_read_file(f)` (`src/native_archive.tek:1010`, `src/native_zstd.tek:1719`).
-- **`TransformOk` / `TransformFail`** -> `gzip_*_buf` / `zstd_*_buf` with `max_out` cap and `buf_free(inp)` (`src/native_archive.tek:1017-1028`, `src/native_zstd.tek:1726-1737`).
-- **`WriteStdout` / `WriteFileOk` / `WriteFileFail`** -> output dispatch and gated `fs_remove(f)` (`src/native_archive.tek:1029-1051`, `src/native_zstd.tek:1738-1760`).
+- **`ReadOk` / `ReadFail`** -> `buf_read_file(f)` (`src/native_archive.tek:1010`, `src/native_zstd.tek:1727`).
+- **`TransformOk` / `TransformFail`** -> `gzip_*_buf` / `zstd_*_buf` with `max_out` cap and `buf_free(inp)` (`src/native_archive.tek:1017-1028`, `src/native_zstd.tek:1734-1745`).
+- **`WriteStdout` / `WriteFileOk` / `WriteFileFail`** -> output dispatch and gated `fs_remove(f)` (`src/native_archive.tek:1029-1051`, `src/native_zstd.tek:1746-1775`).
 - **Assumptions & exclusions:** Models file-level write success/failure and buffer ownership. Does not model power-loss mid-write fsync crash recovery (atomic temp-file + `rename` + directory `fsync` is not currently used by `buf_write_file`).
 
 ## Running Locally & in CI

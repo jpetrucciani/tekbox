@@ -1139,7 +1139,124 @@ fn tar_sanitize_rel(raw: Str) -> Str {
     return p
 }
 
+fn tar_emit_gnu_long(archive: i64, tflag: i64, payload: Str) -> i64 {
+    let pb = buf_from_str(payload)
+    let plen = buf_len(pb) + 1
+    let hdr = buf_new(512)
+    let _ = buf_resize(hdr, 512)
+    let marker = buf_from_str("././@LongLink")
+    var i = 0
+    while i < buf_len(marker) {
+        let _ = buf_set(hdr, i, buf_get(marker, i))
+        i = i + 1
+    }
+    let _ = buf_free(marker)
+    let _ = tar_write_octal(hdr, 100, 8, 420)
+    let _ = tar_write_octal(hdr, 108, 8, 0)
+    let _ = tar_write_octal(hdr, 116, 8, 0)
+    let _ = tar_write_octal(hdr, 124, 12, plen)
+    let _ = tar_write_octal(hdr, 136, 12, 0)
+    i = 0
+    while i < 8 {
+        let _ = buf_set(hdr, 148 + i, 32)
+        i = i + 1
+    }
+    let _ = buf_set(hdr, 156, tflag)
+    let _ = buf_set(hdr, 257, 117)
+    let _ = buf_set(hdr, 258, 115)
+    let _ = buf_set(hdr, 259, 116)
+    let _ = buf_set(hdr, 260, 97)
+    let _ = buf_set(hdr, 261, 114)
+    let _ = buf_set(hdr, 262, 0)
+    let _ = buf_set(hdr, 263, 48)
+    let _ = buf_set(hdr, 264, 48)
+    var csum = 0
+    i = 0
+    while i < 512 {
+        csum = csum + buf_get(hdr, i)
+        i = i + 1
+    }
+    let _ = tar_write_octal(hdr, 148, 7, csum)
+    let _ = buf_set(hdr, 155, 32)
+    let _ = buf_push_buf(archive, hdr, 0, 512)
+    let _ = buf_free(hdr)
+    let _ = buf_push_buf(archive, pb, 0, buf_len(pb))
+    let _ = buf_push(archive, 0)
+    let _ = buf_free(pb)
+    let rem = plen & 511
+    if rem > 0 {
+        let _ = buf_resize(archive, buf_len(archive) + (512 - rem))
+    }
+    return 0
+}
+
+fn tar_fmt_mode(tflag: i64, fmode: i64) -> Str {
+    let b = buf_new(10)
+    var kind = 45
+    if tflag == 53 {
+        kind = 100
+    } else if tflag == 50 {
+        kind = 108
+    }
+    let _ = buf_push(b, kind)
+    var bit = 256
+    var k = 0
+    while k < 9 {
+        if fmode & bit != 0 {
+            let m = k % 3
+            if m == 0 {
+                let _ = buf_push(b, 114)
+            } else if m == 1 {
+                let _ = buf_push(b, 119)
+            } else {
+                let _ = buf_push(b, 120)
+            }
+        } else {
+            let _ = buf_push(b, 45)
+        }
+        bit = ushr(bit, 1)
+        k = k + 1
+    }
+    let s = buf_to_str(b, 0, 10)
+    let _ = buf_free(b)
+    return s
+}
+
+fn tar_matches_filter(ename: Str, items: StrVec) -> i64 {
+    if items.len() == 0 {
+        return 1
+    }
+    var clean = ename
+    while clean.starts_with("./") == 1 {
+        clean = clean.slice(2, clean.len())
+    }
+    for want in items {
+        var w = want
+        while w.starts_with("./") == 1 {
+            w = w.slice(2, w.len())
+        }
+        while w.ends_with("/") == 1 && w.len() > 1 {
+            w = w.slice(0, w.len() - 1)
+        }
+        if clean.eq(w) == 1 || clean.starts_with(f"{w}/") == 1 {
+            return 1
+        }
+    }
+    return 0
+}
+
 fn tar_append_entry(archive: i64, rel_name: Str, full_path: Str) -> i64 {
+    let is_sym = fs_stat_is_symlink(full_path)
+    var sym_tgt = ""
+    if is_sym == 1 {
+        sym_tgt = fs_readlink(full_path)
+        if sym_tgt.len() > 100 {
+            let _ = tar_emit_gnu_long(archive, 75, sym_tgt)
+        }
+    }
+    if rel_name.len() > 100 {
+        let _ = tar_emit_gnu_long(archive, 76, rel_name)
+    }
     let hdr = buf_new(512)
     let _ = buf_resize(hdr, 512)
     let nb = buf_from_str(rel_name)
@@ -1154,7 +1271,6 @@ fn tar_append_entry(archive: i64, rel_name: Str, full_path: Str) -> i64 {
     }
     let _ = buf_free(nb)
     let is_dir = fs_stat_is_dir(full_path)
-    let is_sym = fs_stat_is_symlink(full_path)
     let mode = fs_stat_mode(full_path) & 511
     let uid = fs_stat_uid(full_path)
     let gid = fs_stat_gid(full_path)
@@ -1164,8 +1280,7 @@ fn tar_append_entry(archive: i64, rel_name: Str, full_path: Str) -> i64 {
     var tflag = 48
     if is_sym == 1 {
         tflag = 50
-        let tgt = fs_readlink(full_path)
-        let tb = buf_from_str(tgt)
+        let tb = buf_from_str(sym_tgt)
         var tl = buf_len(tb)
         if tl > 100 {
             tl = 100
@@ -1355,6 +1470,7 @@ pub fn tek_tar(args: StrVec) -> i64 {
     let n = buf_len(tar_buf)
     var off = 0
     var next_long_name = ""
+    var next_long_link = ""
     while off + 512 <= n {
         var all_zero = 1
         var z = 0
@@ -1411,11 +1527,26 @@ pub fn tek_tar(args: StrVec) -> i64 {
             next_long_name = tar_read_cstr(tar_buf, data_off, fsize)
             continue
         }
+        if tflag == 75 {
+            next_long_link = tar_read_cstr(tar_buf, data_off, fsize)
+            continue
+        }
+        var link_override = next_long_link
+        next_long_link = ""
         if tflag == 120 || tflag == 103 {
             continue
         }
+        if tar_matches_filter(ename, items) == 0 {
+            continue
+        }
         if mode_t == 1 {
-            let _ = stdout_write(f"{ename}\n")
+            if verbose == 1 {
+                let mstr = tar_fmt_mode(tflag, fmode)
+                let szs = f"{fsize}".pad_left(9)
+                let _ = stdout_write(f"{mstr} {szs} {ename}\n")
+            } else {
+                let _ = stdout_write(f"{ename}\n")
+            }
         } else if mode_x == 1 {
             let safe_rel = tar_sanitize_rel(ename)
             if safe_rel.len() == 0 {
@@ -1438,7 +1569,10 @@ pub fn tek_tar(args: StrVec) -> i64 {
                 let _ = eprint_str(f"tar: skipping unsupported hardlink `{safe_rel}`")
                 continue
             } else if tflag == 50 {
-                let link_tgt = tar_read_cstr(tar_buf, data_off - 512 + 157, 100)
+                var link_tgt = tar_read_cstr(tar_buf, data_off - 512 + 157, 100)
+                if link_override.len() > 0 {
+                    link_tgt = link_override
+                }
                 if link_tgt.len() == 0 || link_tgt.starts_with("/") == 1 || link_tgt.contains("..") == 1 {
                     let _ = eprint_str(f"tar: rejecting unsafe symlink `{safe_rel}` -> `{link_tgt}`")
                     let _ = buf_free(tar_buf)

@@ -1,6 +1,6 @@
-//! Filesystem, metadata, hashing, and system coreutils applets:
-//! `ls`, `stat`, `find`, `cp`, `mv`, `rm`, `mkdir`, `chmod`, `sha256sum`,
-//! `basename`, `dirname`, `pwd`, `env`, `true`, `false`.
+//! Filesystem, metadata, and system coreutils applets:
+//! `ls`, `stat`, `find`, `mv`, `rm`, `mkdir`, `chmod`,
+//! `basename`, `dirname`, `pwd`, `env`.
 pub fn app_ls(args: StrVec) -> i64
     needs { SysRaw }
 {
@@ -119,60 +119,6 @@ pub fn app_find(args: StrVec) -> i64
     }
     let _ = stdout_flush()
     return 0
-}
-
-pub fn app_sha256sum(args: StrVec) -> i64
-    needs { SysRaw }
-{
-    for a in args {
-        if a.eq("-c") == 1 || a.eq("--check") == 1 || a.eq("--quiet") == 1 || a.eq("--status") == 1 {
-            trusted {
-                return swiss_dispatch("sha256sum", args)
-            }
-        }
-    }
-    let files = svec_new()
-    for a in args {
-        let _ = files.push(a)
-    }
-    if files.len() == 0 {
-        let _ = files.push("-")
-    }
-    var rc = 0
-    if files.len() > 1 {
-        let digests = sha256_files(files)
-        var i = 0
-        while i < files.len() {
-            let f = files.get(i)
-            let digest = digests.get(i)
-            if digest.len() == 0 {
-                let _ = eprint_str(f"sha256sum: {f}: No such file or directory")
-                rc = 1
-            } else {
-                let _ = stdout_write(f"{digest}  {f}\n")
-            }
-            i = i + 1
-        }
-    } else {
-        let f = files.get(0)
-        let digest = sha256_file(f)
-        if digest.len() == 0 {
-            let _ = eprint_str(f"sha256sum: {f}: No such file or directory")
-            rc = 1
-        } else {
-            let _ = stdout_write(f"{digest}  {f}\n")
-        }
-    }
-    let _ = stdout_flush()
-    return rc
-}
-
-pub fn app_cp(args: StrVec) -> i64
-    needs { SysRaw }
-{
-    trusted {
-        return swiss_dispatch("cp_ext", args)
-    }
 }
 
 pub fn app_mv(args: StrVec) -> i64 {

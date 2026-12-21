@@ -37,7 +37,16 @@
     padding-right: 20px;
   }
 
-  .VPDoc.has-aside .content-container {
+  .VPDoc:not(.has-aside) .content {
+    width: min(1360px, calc(100vw - var(--vp-sidebar-width) - 96px)) !important;
+    max-width: none !important;
+    min-width: 720px;
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+
+  .VPDoc.has-aside .content-container,
+  .VPDoc:not(.has-aside) .content-container {
     max-width: none !important;
     width: 100%;
     margin: 0 !important;
@@ -52,6 +61,39 @@
   .VPDoc .aside-curtain {
     width: 176px;
   }
+}
+
+.vp-doc .applet-matrix table {
+  display: table;
+  width: 100%;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  border-collapse: collapse;
+}
+
+.vp-doc .applet-matrix {
+  overflow-x: auto;
+}
+
+.vp-doc .applet-matrix th,
+.vp-doc .applet-matrix td {
+  vertical-align: top;
+  padding: 8px 10px;
+}
+
+.vp-doc .applet-matrix th:nth-child(1),
+.vp-doc .applet-matrix td:nth-child(1),
+.vp-doc .applet-matrix th:nth-child(2),
+.vp-doc .applet-matrix td:nth-child(2),
+.vp-doc .applet-matrix th:nth-child(3),
+.vp-doc .applet-matrix td:nth-child(3),
+.vp-doc .applet-matrix th:nth-child(4),
+.vp-doc .applet-matrix td:nth-child(4) {
+  white-space: nowrap;
+}
+
+.vp-doc .applet-matrix tbody tr:hover {
+  background-color: var(--vp-c-bg-soft);
 }
 
 @media (min-width: 1440px) {

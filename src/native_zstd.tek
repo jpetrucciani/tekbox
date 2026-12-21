@@ -1668,6 +1668,7 @@ pub fn tek_zstd(mode: i64, args: StrVec) -> i64 {
     var decomp = 0
     var to_stdout = 0
     var keep = 1
+    var out_override = ""
     if mode == 1 {
         decomp = 1
     }
@@ -1689,8 +1690,13 @@ pub fn tek_zstd(mode: i64, args: StrVec) -> i64 {
             keep = 0
         } else if a.eq("-f") == 1 || a.eq("-q") == 1 || a.eq("--force") == 1 || a.eq("--quiet") == 1 {
             keep = keep
-        } else if a.eq("-o") == 1 && i + 1 < args.len() {
+        } else if (a.eq("-o") == 1 || a.eq("--output") == 1) && i + 1 < args.len() {
             i = i + 1
+            out_override = args.get(i)
+        } else if a.starts_with("-o") == 1 && a.len() > 2 {
+            out_override = a.slice(2, a.len())
+        } else if a.starts_with("--output=") == 1 {
+            out_override = a.slice(9, a.len())
         } else if a.starts_with("-") == 1 && a.len() > 1 {
             var k = 1
             while k < a.len() {
@@ -1711,7 +1717,9 @@ pub fn tek_zstd(mode: i64, args: StrVec) -> i64 {
     }
     if files.len() == 0 {
         let _ = files.push("-")
-        to_stdout = 1
+        if out_override.len() == 0 {
+            to_stdout = 1
+        }
     }
     let max_out = 536870912
     var rc = 0
@@ -1735,8 +1743,15 @@ pub fn tek_zstd(mode: i64, args: StrVec) -> i64 {
             res = zstd_compress_buf(inp)
         }
         let _ = buf_free(inp)
-        if to_stdout == 1 || f.eq("-") == 1 {
+        if to_stdout == 1 || out_override.eq("-") == 1 || out_override.len() == 0 && f.eq("-") == 1 {
             let _ = buf_write_stdout(res)
+        } else if out_override.len() > 0 {
+            if buf_write_file(out_override, res) == 0 {
+                let _ = eprint_str(f"zstd: failed to write `{out_override}`")
+                rc = 1
+            } else if keep == 0 && f.eq("-") == 0 {
+                let _ = fs_remove(f)
+            }
         } else if decomp == 1 {
             var out_p = f"{f}.out"
             if f.ends_with(".zst") == 1 {
@@ -1795,6 +1810,21 @@ test "zstd_roundtrip_checksum_and_safe_replace" {
     assert_eq(tek_zstd(0, zst_args), 0)
     assert_eq(fs_exists_str(sample), 1)
     assert_eq(fs_exists_str(f"{sample}.zst"), 1)
+    let custom_zst = path_join(dir, "custom.zst")
+    let custom_out = path_join(dir, "custom.out")
+    let out_args = svec_new()
+    let _ = out_args.push("-o")
+    let _ = out_args.push(custom_zst)
+    let _ = out_args.push(sample)
+    assert_eq(tek_zstd(0, out_args), 0)
+    assert_eq(fs_exists_str(custom_zst), 1)
+    let dec_out_args = svec_new()
+    let _ = dec_out_args.push("-d")
+    let _ = dec_out_args.push("-o")
+    let _ = dec_out_args.push(custom_out)
+    let _ = dec_out_args.push(custom_zst)
+    assert_eq(tek_zstd(0, dec_out_args), 0)
+    assert_str_eq(fs_read_str(custom_out), "hello safe replace zstd\n")
     let corrupt = path_join(dir, "corrupt.zst")
     let _ = fs_write_str(corrupt, "not a zstd frame")
     let bad_args = svec_new()
