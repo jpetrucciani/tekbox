@@ -3,6 +3,7 @@
   <h1>tekbox</h1>
   <p><strong>130-applet static Unix toolkit &amp; injectable POSIX shell written in Tektite (<code>.tek</code>).</strong></p>
   <p>
+    <a href="https://tekbox.gemologic.dev">Docs</a> ·
     <a href="./DOCS.md">Applet Reference</a> ·
     <a href="./docs/BENCHMARKS.md">Benchmarks</a> ·
     <a href="./docs/VERIFICATION.md">Formal Verification</a> ·

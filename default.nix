@@ -45,6 +45,7 @@ let
       "docs/node_modules/**"
       "docs/.vitepress/cache/**"
       "docs/.vitepress/dist/**"
+      "docs/pnpm-lock.yaml"
     ];
   };
 
@@ -57,6 +58,10 @@ let
       jfmt
       nixup
       python3
+    ];
+    docs = [
+      nodejs_22
+      pnpm
     ];
     tektite = [ tektite ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.pkgsStatic.stdenv.cc ];
     scripts = pkgs.lib.attrsets.attrValues scripts;
