@@ -411,6 +411,7 @@ pub fn tek_sha256sum(args: StrVec) -> i64 {
     var quiet = 0
     var status_only = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-c") == 1 || a.eq("--check") == 1 {
             check_mode = 1
@@ -996,6 +997,7 @@ pub fn tek_sha512sum(args: StrVec) -> i64 {
     var quiet = 0
     var status_only = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-c") == 1 || a.eq("--check") == 1 {
             check_mode = 1
@@ -2018,6 +2020,7 @@ pub fn tek_errno(args: StrVec) -> i64 {
     var list_all = 0
     var search = 0
     let queries = svec_new()
+    defer svec_free(queries)
     for a in args {
         if a.eq("-l") == 1 || a.eq("--list") == 1 {
             list_all = 1
@@ -2506,7 +2509,9 @@ pub fn tek_grep(args: StrVec) -> i64 {
     var recursive = 0
     var fixed = 0
     let pat_strs = svec_new()
+    defer svec_free(pat_strs)
     let files = svec_new()
+    defer svec_free(files)
     var stop_flags = 0
     var i = 0
     while i < args.len() {
@@ -2566,6 +2571,7 @@ pub fn tek_grep(args: StrVec) -> i64 {
         return 2
     }
     let targets = svec_new()
+    defer svec_free(targets)
     if files.len() == 0 {
         if recursive == 1 {
             for p in fs_walk(".") {
@@ -2773,6 +2779,7 @@ pub fn tek_diff(args: StrVec) -> i64 {
     var brief = 0
     var icase = 0
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)

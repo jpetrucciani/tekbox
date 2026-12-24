@@ -3,6 +3,7 @@
 pub fn app_cat(args: StrVec) -> i64 {
     var number_lines = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-n") == 1 || a.eq("--number") == 1 {
             number_lines = 1
@@ -55,6 +56,7 @@ pub fn app_sort(args: StrVec) -> i64
     var reverse = 0
     var unique = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-n") == 1 {
             numeric = 1
@@ -91,6 +93,7 @@ pub fn app_sort(args: StrVec) -> i64
         return 0
     }
     let all = svec_new()
+    defer svec_free(all)
     for f in files {
         if f.eq("-") == 0 && fs_exists_str(f) == 0 {
             let _ = eprint_str(f"sort: {f}: No such file or directory")

@@ -14,6 +14,7 @@ pub fn app_ls(args: StrVec) -> i64
     var show_all = 0
     var long_fmt = 0
     let targets = svec_new()
+    defer svec_free(targets)
     for a in args {
         if a.eq("-a") == 1 {
             show_all = 1
@@ -139,6 +140,7 @@ pub fn app_rm(args: StrVec) -> i64 {
     var recursive = 0
     var force = 0
     let targets = svec_new()
+    defer svec_free(targets)
     for a in args {
         if a.eq("-r") == 1 || a.eq("-R") == 1 {
             recursive = 1

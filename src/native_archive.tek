@@ -974,6 +974,7 @@ pub fn tek_gzip(mode: i64, args: StrVec) -> i64 {
         to_stdout = 1
     }
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-d") == 1 || a.eq("--decompress") == 1 {
             decomp = 1

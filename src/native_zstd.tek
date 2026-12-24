@@ -1677,6 +1677,7 @@ pub fn tek_zstd(mode: i64, args: StrVec) -> i64 {
         to_stdout = 1
     }
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)

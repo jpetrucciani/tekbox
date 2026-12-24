@@ -289,7 +289,9 @@ pub fn tek_fd(args: StrVec) -> i64 {
     var size_mode = 0
     var size_bytes = 0
     let exts = svec_new()
+    defer svec_free(exts)
     let want_types = svec_new()
+    defer svec_free(want_types)
     let excludes = svec_new()
     let pos = svec_new()
     var stop_flags = 0
@@ -388,6 +390,7 @@ pub fn tek_fd(args: StrVec) -> i64 {
     }
     var pattern = ""
     let roots = svec_new()
+    defer svec_free(roots)
     if pos.len() >= 1 {
         pattern = pos.get(0)
         if pos.len() == 1 {
@@ -743,7 +746,9 @@ pub fn tek_fd(args: StrVec) -> i64 {
 
 fn ncdu_scan_tree(root: Str, excludes: StrVec, sizes_map: StrMap, counts_map: StrMap, kinds_map: StrMap, children_map: StrMap) -> i64 {
     let order = svec_new()
+    defer svec_free(order)
     let stack = svec_new()
+    defer svec_free(stack)
     let _ = stack.push(root)
     let _ = kinds_map.set_i64(root, 1)
     var top = 0

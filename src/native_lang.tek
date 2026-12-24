@@ -330,7 +330,9 @@ pub fn tek_sed(args: StrVec) -> i64 {
     var quiet = 0
     var inplace = 0
     let scripts = svec_new()
+    defer svec_free(scripts)
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -796,6 +798,7 @@ pub fn tek_awk(args: StrVec) -> i64 {
     var fs = " "
     var prog = ""
     let files = svec_new()
+    defer svec_free(files)
     let vars = smap_new()
     let _ = vars.set("OFS", " ")
     let _ = vars.set("ORS", "\n")
@@ -826,6 +829,7 @@ pub fn tek_awk(args: StrVec) -> i64 {
         let _ = files.push("-")
     }
     let rule_pats = svec_new()
+    defer svec_free(rule_pats)
     let rule_acts = svec_new()
     let pb = buf_from_str(prog)
     let pn = buf_len(pb)
@@ -2622,6 +2626,7 @@ pub fn tek_jq(args: StrVec) -> i64 {
     var join_out = 0
     var filter = ""
     let files = svec_new()
+    defer svec_free(files)
     let dom = arr_new(4)
     let _ = arr_push(dom, arr_new(256))
     let _ = arr_push(dom, arr_new(256))

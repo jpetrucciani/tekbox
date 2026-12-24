@@ -363,6 +363,7 @@ pub fn tek_file(args: StrVec) -> i64 {
     var brief = 0
     var mime = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-b") == 1 || a.eq("--brief") == 1 {
             brief = 1
@@ -564,6 +565,7 @@ pub fn tek_kill(args: StrVec) -> i64
     }
     var sig = "SIGTERM"
     let pids = svec_new()
+    defer svec_free(pids)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -1210,6 +1212,7 @@ pub fn tek_lsof(args: StrVec) -> i64 {
     }
     let _ = stdout_write("COMMAND          PID   USER     FD TYPE   NAME\n")
     let pids = svec_new()
+    defer svec_free(pids)
     if filter_pid.len() > 0 {
         let _ = pids.push(filter_pid)
     } else {

@@ -351,6 +351,7 @@ pub fn tek_md5sum(args: StrVec) -> i64 {
     var quiet = 0
     var status_only = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-c") == 1 || a.eq("--check") == 1 {
             check_mode = 1
@@ -529,6 +530,7 @@ pub fn tek_sha1sum(args: StrVec) -> i64 {
     var quiet = 0
     var status_only = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-c") == 1 || a.eq("--check") == 1 {
             check_mode = 1
@@ -908,6 +910,7 @@ pub fn tek_b3sum(args: StrVec) -> i64 {
     var status_only = 0
     var out_len = 32
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)

@@ -4,6 +4,7 @@
 //! `wc`, `paste`, `comm`, `split`, `shuf`, `column`, `envsubst`, `cmp`, `od`.
 pub fn tek_rev(args: StrVec) -> i64 {
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         let _ = files.push(a)
     }
@@ -53,6 +54,7 @@ pub fn tek_rev(args: StrVec) -> i64 {
 
 pub fn tek_tac(args: StrVec) -> i64 {
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         let _ = files.push(a)
     }
@@ -459,6 +461,7 @@ pub fn tek_isutf8(args: StrVec) -> i64 {
     var quiet = 0
     var list_only = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-q") == 1 || a.eq("--quiet") == 1 {
             quiet = 1
@@ -526,6 +529,7 @@ pub fn tek_strings(args: StrVec) -> i64 {
     var min_len = 4
     var radix = 0
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -637,6 +641,7 @@ pub fn tek_wc(args: StrVec) -> i64 {
     var want_c = 0
     var want_max = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.starts_with("-") == 1 && a.len() > 1 && a.eq("--") == 0 {
             var k = 1
@@ -846,6 +851,7 @@ pub fn tek_head(args: StrVec) -> i64 {
     var quiet = 0
     var verbose = 0
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -998,6 +1004,7 @@ pub fn tek_tail_static(args: StrVec) -> i64 {
     var quiet = 0
     var verbose = 0
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -1134,6 +1141,7 @@ pub fn tek_nl(args: StrVec) -> i64 {
     var sep = "\t"
     var width = 6
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -1236,6 +1244,7 @@ pub fn tek_uniq(args: StrVec) -> i64 {
     var uniq_only = 0
     var ci = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.starts_with("-") == 1 && a.len() > 1 {
             var k = 1
@@ -1371,6 +1380,7 @@ pub fn tek_cut(args: StrVec) -> i64 {
     var char_spec = ""
     var only_delim = 0
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -1656,6 +1666,7 @@ pub fn tek_comm(args: StrVec) -> i64 {
     var s2 = 0
     var s3 = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.starts_with("-") == 1 && a.len() > 1 {
             var k = 1
@@ -1851,6 +1862,7 @@ pub fn tek_split(args: StrVec) -> i64 {
     var numeric = 0
     var suf_len = 2
     let pos_args = svec_new()
+    defer svec_free(pos_args)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -2103,6 +2115,7 @@ pub fn tek_column(args: StrVec) -> i64 {
     var sep = ""
     var osep = "  "
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -2123,6 +2136,7 @@ pub fn tek_column(args: StrVec) -> i64 {
         let _ = files.push("-")
     }
     let all_lines = svec_new()
+    defer svec_free(all_lines)
     for f in files {
         let lines = io_read_lines(f)
         for l in lines {
@@ -2135,6 +2149,7 @@ pub fn tek_column(args: StrVec) -> i64 {
     }
     let widths = arr_new(64)
     let cells = svec_new()
+    defer svec_free(cells)
     let row_counts = arr_new(all_lines.len())
     let has_sep = sep.len() > 0
     var sep_ch = 0
@@ -2239,6 +2254,7 @@ fn is_ident_cont(c: i64) -> i64 {
 
 pub fn tek_envsubst(args: StrVec) -> i64 {
     let filter_map = smap_new()
+    defer smap_free(filter_map)
     var has_filter = 0
     if args.len() > 0 {
         has_filter = 1
@@ -2325,6 +2341,7 @@ pub fn tek_cmp(args: StrVec) -> i64 {
     var verbose = 0
     var limit = -1
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -2465,6 +2482,7 @@ pub fn tek_od(args: StrVec) -> i64 {
     var skip = 0
     var limit = -1
     let files = svec_new()
+    defer svec_free(files)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
