@@ -1,5 +1,7 @@
 //! Pure native Tektite implementations of Group 2B language/interpreter applets:
 //! `sed` (stream editor), `awk` (pattern/action processor), and `jq` (JSON query & transform engine).
+import native_proc
+
 fn sed_match_pat(line: Str, pat: Str, icase: i64) -> i64 {
     if pat.len() == 0 {
         return 1

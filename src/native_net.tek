@@ -1,6 +1,8 @@
 //! Pure native Tektite implementations of networking applets built on `std/net`
 //! buffer-native POSIX TCP/UDP/poll primitives:
 //! `dig` (RFC 1035 DNS), `serve` (hardened HTTP/1.1 static server), and `nc` (TCP/UDP client/server/probe).
+import native_proc
+
 fn dns_type_code(s: Str) -> i64 {
     let u = s.to_upper()
     if u.eq("A") == 1 {

@@ -1,5 +1,8 @@
 //! Pure native Tektite implementations of Group 1 `/proc`, magic-byte, signal, and temp applets:
 //! `file`, `ts`, `kill`, `ps`, `pgrep`, `pkill`, `ss`, `netstat`, `lsof`, `top` (batch), `mktemp`.
+import native_more
+import native_sys
+
 pub fn is_all_digits(s: Str) -> i64 {
     let n = s.len()
     if n == 0 {
