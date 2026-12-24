@@ -61,7 +61,7 @@ fn dns_type_name(t: i64) -> Str {
 }
 
 fn dns_read_u16_be(b: i64, off: i64) -> i64 {
-    return buf_get(b, off) << 8 | buf_get(b, off + 1)
+    return (buf_get(b, off) << 8) | buf_get(b, off + 1)
 }
 
 fn dns_decode_name(b: i64, start_off: i64, next_out: i64) -> Str {
@@ -88,7 +88,7 @@ fn dns_decode_name(b: i64, start_off: i64, next_out: i64) -> Str {
                 let _ = arr_set(next_out, 0, pos + 2)
                 jumped = 1
             }
-            pos = (len & 63) << 8 | buf_get(b, pos + 1)
+            pos = ((len & 63) << 8) | buf_get(b, pos + 1)
             jumps = jumps + 1
             continue
         }
@@ -466,7 +466,7 @@ fn url_decode_path(raw: Str) -> Str {
             let h1 = serve_hex_nibble(buf_get(b, i + 1))
             let h2 = serve_hex_nibble(buf_get(b, i + 2))
             if h1 >= 0 && h2 >= 0 {
-                let dec = h1 << 4 | h2
+                let dec = (h1 << 4) | h2
                 if dec == 0 {
                     let _ = buf_free(out)
                     let _ = buf_free(b)
@@ -549,7 +549,7 @@ fn serve_escape_log(s: Str, is_json: i64) -> Str {
             } else {
                 let _ = buf_push_str(out, "\\x")
             }
-            let _ = buf_push(out, serve_hex_digit(c >> 4 & 15))
+            let _ = buf_push(out, serve_hex_digit((c >> 4) & 15))
             let _ = buf_push(out, serve_hex_digit(c & 15))
         } else {
             let _ = buf_push(out, c)

@@ -3,15 +3,15 @@
 //! repeat-offset history, skippable & multi-frame streams, XXH64 checksum verification) +
 //! high-speed RFC 8878 compressor (64-bit 2-way LZ77 + Predefined FSE sequences + XXH64 checksum).
 fn zstd_rotl64(x: i64, r: i64) -> i64 {
-    return x << r | ushr(x, 64 - r)
+    return (x << r) | ushr(x, 64 - r)
 }
 
 fn zstd_xxh64(b: i64, off: i64, len: i64) -> i64 {
-    let p1 = 2654435761 << 32 | 2246822535
-    let p2 = 3266489917 << 32 | 668265295
-    let p3 = 374761393 << 32 | 2654435833
-    let p4 = 2246822519 << 32 | 3266489955
-    let p5 = 668265263 << 32 | 374761413
+    let p1 = (2654435761 << 32) | 2246822535
+    let p2 = (3266489917 << 32) | 668265295
+    let p3 = (374761393 << 32) | 2654435833
+    let p4 = (2246822519 << 32) | 3266489955
+    let p5 = (668265263 << 32) | 374761413
     var h64 = 0
     var p = off
     let end = off + len
@@ -94,7 +94,7 @@ fn zstd_rb_read(inp: i64, rb: i64, nbits: i64) -> i64 {
     var bc = arr_get(rb, 3)
     while bc < nbits && pos > start_off {
         pos = pos - 1
-        bb = bb << 8 | buf_get(inp, pos)
+        bb = (bb << 8) | buf_get(inp, pos)
         bc = bc + 8
     }
     var val = 0
@@ -105,7 +105,7 @@ fn zstd_rb_read(inp: i64, rb: i64, nbits: i64) -> i64 {
         bc = shift
     } else {
         let shift = nbits - bc
-        val = bb << shift & (1 << nbits) - 1
+        val = (bb << shift) & (1 << nbits) - 1
         bb = 0
         bc = 0
     }
@@ -211,7 +211,7 @@ fn zstd_fse_read_table(inp: i64, off: i64, end_off: i64, max_sym: i64, max_al: i
     var bb = 0
     var bc = 0
     while bc < 32 && p < end_off {
-        bb = bb | buf_get(inp, p) << bc
+        bb = bb | (buf_get(inp, p) << bc)
         p = p + 1
         bc = bc + 8
     }
@@ -229,7 +229,7 @@ fn zstd_fse_read_table(inp: i64, off: i64, end_off: i64, max_sym: i64, max_al: i
     var prev_zero = 0
     while rem > 1 && sym <= max_sym {
         while bc < 32 && p < end_off {
-            bb = bb | buf_get(inp, p) << bc
+            bb = bb | (buf_get(inp, p) << bc)
             p = p + 1
             bc = bc + 8
         }
@@ -240,7 +240,7 @@ fn zstd_fse_read_table(inp: i64, off: i64, end_off: i64, max_sym: i64, max_al: i
             while rep == 3 {
                 sym = sym + 3
                 while bc < 16 && p < end_off {
-                    bb = bb | buf_get(inp, p) << bc
+                    bb = bb | (buf_get(inp, p) << bc)
                     p = p + 1
                     bc = bc + 8
                 }
@@ -254,7 +254,7 @@ fn zstd_fse_read_table(inp: i64, off: i64, end_off: i64, max_sym: i64, max_al: i
                 break
             }
             while bc < 32 && p < end_off {
-                bb = bb | buf_get(inp, p) << bc
+                bb = bb | (buf_get(inp, p) << bc)
                 p = p + 1
                 bc = bc + 8
             }
@@ -692,7 +692,7 @@ fn zstd_huff_decode_stream(inp: i64, start_off: i64, byte_len: i64, huff_tbl: i6
     while produced < expected_len {
         while bc < max_bits && pos > start_off {
             pos = pos - 1
-            bb = bb << 8 | buf_get(inp, pos)
+            bb = (bb << 8) | buf_get(inp, pos)
             bc = bc + 8
         }
         var peek = 0
@@ -700,7 +700,7 @@ fn zstd_huff_decode_stream(inp: i64, start_off: i64, byte_len: i64, huff_tbl: i6
             peek = ushr(bb, bc - max_bits) & mask
         } else {
             let shift = max_bits - bc
-            peek = bb << shift & mask
+            peek = (bb << shift) & mask
         }
         let sym = arr_get(huff_tbl, 2 + peek)
         let nb = arr_get(huff_tbl, 2 + ts + peek)
@@ -837,7 +837,7 @@ pub fn zstd_decompress_buf(inp: i64, max_out: i64) -> i64 {
                 err = 1
                 break
             }
-            let bh = buf_get(inp, pos) | buf_get(inp, pos + 1) << 8 | buf_get(inp, pos + 2) << 16
+            let bh = buf_get(inp, pos) | (buf_get(inp, pos + 1) << 8) | (buf_get(inp, pos + 2) << 16)
             pos = pos + 3
             last_blk = bh & 1
             let btype = ushr(bh, 1) & 3
@@ -885,14 +885,14 @@ pub fn zstd_decompress_buf(inp: i64, max_out: i64) -> i64 {
                             err = 1
                             break
                         }
-                        regen_sz = ushr(lhdr, 4) | buf_get(inp, bp + 1) << 4
+                        regen_sz = ushr(lhdr, 4) | (buf_get(inp, bp + 1) << 4)
                         bp = bp + 2
                     } else {
                         if bp + 3 > blk_end {
                             err = 1
                             break
                         }
-                        regen_sz = ushr(lhdr, 4) | buf_get(inp, bp + 1) << 4 | buf_get(inp, bp + 2) << 12
+                        regen_sz = ushr(lhdr, 4) | (buf_get(inp, bp + 1) << 4) | (buf_get(inp, bp + 2) << 12)
                         bp = bp + 3
                     }
                 } else {
@@ -901,7 +901,7 @@ pub fn zstd_decompress_buf(inp: i64, max_out: i64) -> i64 {
                             err = 1
                             break
                         }
-                        let v24 = lhdr | buf_get(inp, bp + 1) << 8 | buf_get(inp, bp + 2) << 16
+                        let v24 = lhdr | (buf_get(inp, bp + 1) << 8) | (buf_get(inp, bp + 2) << 16)
                         regen_sz = ushr(v24, 4) & 1023
                         comp_sz = ushr(v24, 14) & 1023
                         if sfmt == 1 {
@@ -923,7 +923,7 @@ pub fn zstd_decompress_buf(inp: i64, max_out: i64) -> i64 {
                             err = 1
                             break
                         }
-                        let v40 = buf_read_u32_le(inp, bp) | buf_get(inp, bp + 4) << 32
+                        let v40 = buf_read_u32_le(inp, bp) | (buf_get(inp, bp + 4) << 32)
                         regen_sz = ushr(v40, 4) & 262143
                         comp_sz = ushr(v40, 22) & 262143
                         four_streams = 1
@@ -983,9 +983,9 @@ pub fn zstd_decompress_buf(inp: i64, max_out: i64) -> i64 {
                             err = 1
                             break
                         }
-                        let s1 = buf_get(inp, lp) | buf_get(inp, lp + 1) << 8
-                        let s2 = buf_get(inp, lp + 2) | buf_get(inp, lp + 3) << 8
-                        let s3 = buf_get(inp, lp + 4) | buf_get(inp, lp + 5) << 8
+                        let s1 = buf_get(inp, lp) | (buf_get(inp, lp + 1) << 8)
+                        let s2 = buf_get(inp, lp + 2) | (buf_get(inp, lp + 3) << 8)
+                        let s3 = buf_get(inp, lp + 4) | (buf_get(inp, lp + 5) << 8)
                         lp = lp + 6
                         let s4 = lit_end - lp - s1 - s2 - s3
                         if s4 <= 0 || lp + s1 + s2 + s3 > lit_end {
@@ -1294,7 +1294,7 @@ fn zstd_build_fse_enc(dec_tbl: i64, num_syms: i64, enc_state: i64, enc_first: i6
             while k < span {
                 let nxt = base + k
                 if nxt >= 0 && nxt < ts {
-                    let packed = d_st << 16 | nb << 8 | k
+                    let packed = (d_st << 16) | (nb << 8) | k
                     let _ = arr_set(enc_state, sym * ts + nxt, packed)
                 }
                 k = k + 1
@@ -1346,7 +1346,7 @@ fn zstd_fw_put(st_arr: i64, out_b: i64, val: i64, nbits: i64) -> i64 {
     var bb = arr_get(st_arr, 0)
     var bc = arr_get(st_arr, 1)
     let mask = (1 << nbits) - 1
-    bb = bb | (val & mask) << bc
+    bb = bb | ((val & mask) << bc)
     bc = bc + nbits
     while bc >= 8 {
         let _ = buf_push(out_b, bb & 255)
@@ -1599,18 +1599,18 @@ pub fn zstd_compress_buf(inp: i64) -> i64 {
             }
             let total_comp = lit_hdr_sz + lit_sz + seq_hdr_sz + 1 + buf_len(seq_bits)
             if total_comp < blk_len {
-                let bh = is_last | 2 << 1 | total_comp << 3
+                let bh = is_last | (2 << 1) | (total_comp << 3)
                 let _ = buf_push(out, bh & 255)
                 let _ = buf_push(out, ushr(bh, 8) & 255)
                 let _ = buf_push(out, ushr(bh, 16) & 255)
                 if lit_hdr_sz == 1 {
                     let _ = buf_push(out, lit_sz << 3)
                 } else if lit_hdr_sz == 2 {
-                    let lh = 1 << 2 | lit_sz << 4
+                    let lh = (1 << 2) | (lit_sz << 4)
                     let _ = buf_push(out, lh & 255)
                     let _ = buf_push(out, ushr(lh, 8) & 255)
                 } else {
-                    let lh = 3 << 2 | lit_sz << 4
+                    let lh = (3 << 2) | (lit_sz << 4)
                     let _ = buf_push(out, lh & 255)
                     let _ = buf_push(out, ushr(lh, 8) & 255)
                     let _ = buf_push(out, ushr(lh, 16) & 255)
@@ -1636,7 +1636,7 @@ pub fn zstd_compress_buf(inp: i64) -> i64 {
             rep1 = save_rep1
             rep2 = save_rep2
             rep3 = save_rep3
-            let bh = is_last | blk_len << 3
+            let bh = is_last | (blk_len << 3)
             let _ = buf_push(out, bh & 255)
             let _ = buf_push(out, ushr(bh, 8) & 255)
             let _ = buf_push(out, ushr(bh, 16) & 255)

@@ -50,7 +50,7 @@ fn br_ensure(inp: i64, st: i64, need: i64) -> i64 {
     var bb = arr_get(st, 2)
     var bc = arr_get(st, 3)
     while bc < need && pos < end {
-        bb = bb | buf_get(inp, pos) << bc
+        bb = bb | (buf_get(inp, pos) << bc)
         pos = pos + 1
         bc = bc + 8
     }
@@ -100,7 +100,7 @@ fn huff_decode(inp: i64, st: i64, tbl: i64) -> i64 {
     var bits = 1
     while bits <= 15 {
         let bit = bb & 1
-        code = code << 1 | bit
+        code = (code << 1) | bit
         bb = ushr(bb, 1)
         bc = bc - 1
         let cnt = arr_get(tbl, bits)
@@ -283,8 +283,8 @@ fn deflate_decompress_into(inp: i64, start_off: i64, end_off: i64, out: i64, max
                 err = 1
                 break
             }
-            let blen = buf_get(inp, p) | buf_get(inp, p + 1) << 8
-            let nlen = buf_get(inp, p + 2) | buf_get(inp, p + 3) << 8
+            let blen = buf_get(inp, p) | (buf_get(inp, p + 1) << 8)
+            let nlen = buf_get(inp, p + 2) | (buf_get(inp, p + 3) << 8)
             if (blen ^ 65535) & 65535 != nlen || p + 4 + blen > end_off {
                 err = 1
                 break
@@ -482,7 +482,7 @@ pub fn gzip_decompress_buf(inp: i64, max_out: i64) -> i64 {
                 let _ = buf_free(out)
                 return 0
             }
-            let xlen = buf_get(inp, pos) | buf_get(inp, pos + 1) << 8
+            let xlen = buf_get(inp, pos) | (buf_get(inp, pos + 1) << 8)
             pos = pos + 2 + xlen
         }
         if flg & 8 != 0 {
@@ -533,7 +533,7 @@ fn bit_reverse(v: i64, bits: i64) -> i64 {
     var i = 0
     while i < bits {
         let bit = x & 1
-        r = r << 1 | bit
+        r = (r << 1) | bit
         x = ushr(x, 1)
         i = i + 1
     }
@@ -800,12 +800,12 @@ pub fn gzip_compress_buf(inp: i64) -> i64 {
             let lsym = 257 + sym_i
             let lc = arr_get(lit_code, lsym)
             let lb = arr_get(lit_bits, lsym)
-            bb = bb | lc << bc
+            bb = bb | (lc << bc)
             bc = bc + lb
             let lex = arr_get(len_extra, sym_i)
             if lex > 0 {
                 let extra = best_len - arr_get(len_base, sym_i)
-                bb = bb | extra << bc
+                bb = bb | (extra << bc)
                 bc = bc + lex
             }
             var di = 0
@@ -824,12 +824,12 @@ pub fn gzip_compress_buf(inp: i64) -> i64 {
                 }
                 di = lo
             }
-            bb = bb | arr_get(dist_rev5, di) << bc
+            bb = bb | (arr_get(dist_rev5, di) << bc)
             bc = bc + 5
             let dex = arr_get(dist_extra, di)
             if dex > 0 {
                 let extra = best_dist - arr_get(dist_base, di)
-                bb = bb | extra << bc
+                bb = bb | (extra << bc)
                 bc = bc + dex
             }
             if bc >= 32 {
@@ -849,7 +849,7 @@ pub fn gzip_compress_buf(inp: i64) -> i64 {
             pos = pos + best_len
         } else {
             let lit = buf_get(inp, pos)
-            bb = bb | arr_get(lit_code, lit) << bc
+            bb = bb | (arr_get(lit_code, lit) << bc)
             bc = bc + arr_get(lit_bits, lit)
             if bc >= 32 {
                 let _ = buf_write_u32_le(out, out_pos, bb)
@@ -860,7 +860,7 @@ pub fn gzip_compress_buf(inp: i64) -> i64 {
             pos = pos + 1
         }
     }
-    bb = bb | arr_get(lit_code, 256) << bc
+    bb = bb | (arr_get(lit_code, 256) << bc)
     bc = bc + arr_get(lit_bits, 256)
     while bc >= 8 {
         let _ = buf_set(out, out_pos, bb & 255)
@@ -1005,7 +1005,7 @@ fn tar_parse_octal(b: i64, off: i64, width: i64) -> i64 {
             break
         }
         if c >= 48 && c <= 55 {
-            v = v << 3 | c - 48
+            v = (v << 3) | c - 48
         }
         i = i + 1
     }
