@@ -24,13 +24,13 @@ fn build_cksum_tables() -> i64 {
     let mask32 = 4294967295
     var i = 0
     while i < 256 {
-        var c = i << 24 & mask32
+        var c = (i << 24) & mask32
         var b = 0
         while b < 8 {
             if c & 2147483648 != 0 {
-                c = (c << 1 ^ poly) & mask32
+                c = ((c << 1) ^ poly) & mask32
             } else {
-                c = c << 1 & mask32
+                c = (c << 1) & mask32
             }
             b = b + 1
         }
@@ -43,7 +43,7 @@ fn build_cksum_tables() -> i64 {
         while j < 256 {
             let prev = arr_get(tbl, (t - 1) * 256 + j)
             let top = ushr(prev, 24) & 255
-            let shifted = prev << 8 & mask32
+            let shifted = (prev << 8) & mask32
             let next = shifted ^ arr_get(tbl, top)
             let _ = arr_set(tbl, t * 256 + j, next)
             j = j + 1
@@ -68,7 +68,7 @@ fn cksum_buf(b: i64, tbl: i64) -> i64 {
     while i < n {
         let byte = buf_get(b, i)
         let idx = (ushr(crc, 24) ^ byte) & 255
-        let shifted = crc << 8 & mask32
+        let shifted = (crc << 8) & mask32
         crc = shifted ^ arr_get(tbl, idx)
         i = i + 1
     }
@@ -76,7 +76,7 @@ fn cksum_buf(b: i64, tbl: i64) -> i64 {
     while rem > 0 {
         let byte = rem & 255
         let idx = (ushr(crc, 24) ^ byte) & 255
-        let shifted = crc << 8 & mask32
+        let shifted = (crc << 8) & mask32
         crc = shifted ^ arr_get(tbl, idx)
         rem = ushr(rem, 8)
     }
@@ -972,10 +972,10 @@ pub fn tek_base64(args: StrVec) -> i64 {
                 let v2 = arr_get(lut, ushr(w, 16) & 255)
                 let v3 = arr_get(lut, ushr(w, 24) & 255)
                 if v0 | v1 | v2 | v3 >= 0 {
-                    let b0 = v0 << 2 | ushr(v1, 4)
-                    let b1 = (v1 & 15) << 4 | ushr(v2, 2)
-                    let b2 = (v2 & 3) << 6 | v3
-                    let _ = buf_write_u32_le(out, o, b0 | b1 << 8 | b2 << 16)
+                    let b0 = (v0 << 2) | ushr(v1, 4)
+                    let b1 = ((v1 & 15) << 4) | ushr(v2, 2)
+                    let b2 = ((v2 & 3) << 6) | v3
+                    let _ = buf_write_u32_le(out, o, b0 | (b1 << 8) | (b2 << 16))
                     o = o + 3
                     p = p + 4
                     continue
@@ -983,7 +983,7 @@ pub fn tek_base64(args: StrVec) -> i64 {
             }
             let v = arr_get(lut, buf_get(inp, p))
             if v >= 0 {
-                acc = acc << 6 | v
+                acc = (acc << 6) | v
                 bits = bits + 6
                 if bits >= 8 {
                     bits = bits - 8
@@ -996,7 +996,7 @@ pub fn tek_base64(args: StrVec) -> i64 {
         while p < n {
             let v = arr_get(lut, buf_get(inp, p))
             if v >= 0 {
-                acc = acc << 6 | v
+                acc = (acc << 6) | v
                 bits = bits + 6
                 if bits >= 8 {
                     bits = bits - 8
@@ -1021,7 +1021,7 @@ pub fn tek_base64(args: StrVec) -> i64 {
         let ch1 = buf_get(alpha, a1)
         var a2 = 0
         while a2 < 64 {
-            let _ = arr_set(pair_lut, a1 << 6 | a2, ch1 | buf_get(alpha, a2) << 8)
+            let _ = arr_set(pair_lut, (a1 << 6) | a2, ch1 | (buf_get(alpha, a2) << 8))
             a2 = a2 + 1
         }
         a1 = a1 + 1
@@ -1038,7 +1038,7 @@ pub fn tek_base64(args: StrVec) -> i64 {
                 let w = buf_read_u32_be(inp, p)
                 let lo16 = arr_get(pair_lut, ushr(w, 20) & 4095)
                 let hi16 = arr_get(pair_lut, ushr(w, 8) & 4095)
-                let _ = buf_write_u32_le(out, o, lo16 | hi16 << 16)
+                let _ = buf_write_u32_le(out, o, lo16 | (hi16 << 16))
                 p = p + 3
                 o = o + 4
                 g = g + 1
@@ -1060,7 +1060,7 @@ pub fn tek_base64(args: StrVec) -> i64 {
             let w = buf_read_u32_be(inp, p)
             let lo16 = arr_get(pair_lut, ushr(w, 20) & 4095)
             let hi16 = arr_get(pair_lut, ushr(w, 8) & 4095)
-            let _ = buf_write_u32_le(out, o, lo16 | hi16 << 16)
+            let _ = buf_write_u32_le(out, o, lo16 | (hi16 << 16))
             p = p + 3
             o = o + 4
             if o >= 245760 {
@@ -1083,7 +1083,7 @@ pub fn tek_base64(args: StrVec) -> i64 {
         if rem > 2 {
             b2 = buf_get(inp, p + 2)
         }
-        let triple = b0 << 16 | b1 << 8 | b2
+        let triple = (b0 << 16) | (b1 << 8) | b2
         let c0 = buf_get(alpha, ushr(triple, 18) & 63)
         let c1 = buf_get(alpha, ushr(triple, 12) & 63)
         var c2 = 61
@@ -1193,7 +1193,7 @@ pub fn tek_base32(args: StrVec) -> i64 {
         while p < n {
             let v = arr_get(lut, buf_get(inp, p))
             if v >= 0 {
-                acc = acc << 5 | v
+                acc = (acc << 5) | v
                 bits = bits + 5
                 if bits >= 8 {
                     bits = bits - 8
@@ -1234,25 +1234,25 @@ pub fn tek_base32(args: StrVec) -> i64 {
         let g = arr_new(8)
         let _ = arr_push(g, buf_get(alpha, ushr(b0, 3) & 31))
         let low_bits = ushr(b1, 6) & 3
-        let _ = arr_push(g, buf_get(alpha, (b0 & 7) << 2 | low_bits))
+        let _ = arr_push(g, buf_get(alpha, ((b0 & 7) << 2) | low_bits))
         if rem > 1 {
             let _ = arr_push(g, buf_get(alpha, ushr(b1, 1) & 31))
             let low = ushr(b2, 4) & 15
-            let _ = arr_push(g, buf_get(alpha, (b1 & 1) << 4 | low))
+            let _ = arr_push(g, buf_get(alpha, ((b1 & 1) << 4) | low))
         } else {
             let _ = arr_push(g, 61)
             let _ = arr_push(g, 61)
         }
         if rem > 2 {
             let low = ushr(b3, 7) & 1
-            let _ = arr_push(g, buf_get(alpha, (b2 & 15) << 1 | low))
+            let _ = arr_push(g, buf_get(alpha, ((b2 & 15) << 1) | low))
         } else {
             let _ = arr_push(g, 61)
         }
         if rem > 3 {
             let _ = arr_push(g, buf_get(alpha, ushr(b3, 2) & 31))
             let low = ushr(b4, 5) & 7
-            let _ = arr_push(g, buf_get(alpha, (b3 & 3) << 3 | low))
+            let _ = arr_push(g, buf_get(alpha, ((b3 & 3) << 3) | low))
         } else {
             let _ = arr_push(g, 61)
             let _ = arr_push(g, 61)

@@ -350,7 +350,7 @@ pub fn tek_tr(args: StrVec) -> i64 {
                 let b1 = buf_get(lut_b, ushr(w, 8) & 255)
                 let b2 = buf_get(lut_b, ushr(w, 16) & 255)
                 let b3 = buf_get(lut_b, ushr(w, 24) & 255)
-                let _ = buf_write_u32_le(out, k, b0 | b1 << 8 | b2 << 16 | b3 << 24)
+                let _ = buf_write_u32_le(out, k, b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
                 k = k + 4
             }
             while k < take {
@@ -396,7 +396,7 @@ pub fn tek_tr(args: StrVec) -> i64 {
 
 fn validate_utf8_buf(b: i64) -> i64 {
     let n = buf_len(b)
-    let hi_mask = 2155905152 << 32 | 2155905152
+    let hi_mask = (2155905152 << 32) | 2155905152
     var i = 0
     while i < n {
         while i + 8 <= n && buf_read_u64_le(b, i) & hi_mask == 0 {
@@ -1986,9 +1986,9 @@ pub fn tek_shuf(args: StrVec) -> i64 {
         }
         var j = count - 1
         while j > 0 {
-            rng = rng ^ rng << 13
+            rng = rng ^ (rng << 13)
             rng = rng ^ ushr(rng, 7)
-            rng = rng ^ rng << 17
+            rng = rng ^ (rng << 17)
             let r = (rng & 2147483647) % (j + 1)
             let tmp = arr_get(a, j)
             let _ = arr_set(a, j, arr_get(a, r))
@@ -2020,9 +2020,9 @@ pub fn tek_shuf(args: StrVec) -> i64 {
         }
         var j = count - 1
         while j > 0 {
-            rng = rng ^ rng << 13
+            rng = rng ^ (rng << 13)
             rng = rng ^ ushr(rng, 7)
-            rng = rng ^ rng << 17
+            rng = rng ^ (rng << 17)
             let r = (rng & 2147483647) % (j + 1)
             let tmp = arr_get(ord, j)
             let _ = arr_set(ord, j, arr_get(ord, r))
@@ -2081,9 +2081,9 @@ pub fn tek_shuf(args: StrVec) -> i64 {
     }
     var j = count - 1
     while j > 0 {
-        rng = rng ^ rng << 13
+        rng = rng ^ (rng << 13)
         rng = rng ^ ushr(rng, 7)
-        rng = rng ^ rng << 17
+        rng = rng ^ (rng << 17)
         let r = (rng & 2147483647) % (j + 1)
         let tmp = arr_get(ord, j)
         let _ = arr_set(ord, j, arr_get(ord, r))
@@ -2587,7 +2587,7 @@ pub fn tek_od(args: StrVec) -> i64 {
                     hi = buf_get(data, p + 1)
                 }
                 let _ = buf_push(out, 32)
-                let _ = push_hex_pad(out, hi << 8 | lo, 4)
+                let _ = push_hex_pad(out, (hi << 8) | lo, 4)
                 p = p + 2
             }
         } else if fmt == 4 {
@@ -2595,13 +2595,13 @@ pub fn tek_od(args: StrVec) -> i64 {
             while p < row_end {
                 var w = buf_get(data, p)
                 if p + 1 < row_end {
-                    w = w | buf_get(data, p + 1) << 8
+                    w = w | (buf_get(data, p + 1) << 8)
                 }
                 if p + 2 < row_end {
-                    w = w | buf_get(data, p + 2) << 16
+                    w = w | (buf_get(data, p + 2) << 16)
                 }
                 if p + 3 < row_end {
-                    w = w | buf_get(data, p + 3) << 24
+                    w = w | (buf_get(data, p + 3) << 24)
                 }
                 let _ = buf_push(out, 32)
                 let _ = push_hex_pad(out, w, 8)
@@ -2644,7 +2644,7 @@ pub fn tek_od(args: StrVec) -> i64 {
                     hi = buf_get(data, p + 1)
                 }
                 let _ = buf_push(out, 32)
-                let _ = push_oct_pad(out, hi << 8 | lo, 6)
+                let _ = push_oct_pad(out, (hi << 8) | lo, 6)
                 p = p + 2
             }
         }
