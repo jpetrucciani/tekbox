@@ -89,13 +89,6 @@ fn explore_fmt_size(bytes: i64, apparent_bytes: i64) -> Str {
     return f"{t / 10}.{t % 10} TiB"
 }
 
-fn explore_is_default_ignored(name: Str) -> i64 {
-    if name.eq(".git") == 1 || name.eq("target") == 1 || name.eq("node_modules") == 1 || name.eq(".direnv") == 1 || name.eq("__pycache__") == 1 || name.eq(".tektite-cache") == 1 {
-        return 1
-    }
-    return 0
-}
-
 fn explore_matches_any_glob(patterns: StrVec, name: Str, rel: Str) -> i64 {
     var i = 0
     let n = patterns.len()
@@ -103,68 +96,6 @@ fn explore_matches_any_glob(patterns: StrVec, name: Str, rel: Str) -> i64 {
         let pat = patterns.get(i)
         if glob_match(pat, name) == 1 || glob_match(pat, rel) == 1 {
             return 1
-        }
-        i = i + 1
-    }
-    return 0
-}
-
-fn explore_has_extension(name: Str, exts: StrVec) -> i64 {
-    if exts.len() == 0 {
-        return 1
-    }
-    let low = name.to_lower()
-    var i = 0
-    while i < exts.len() {
-        var e = exts.get(i).to_lower()
-        if e.starts_with(".") == 0 {
-            e = f".{e}"
-        }
-        if low.ends_with(e) == 1 && low.len() > e.len() {
-            return 1
-        }
-        i = i + 1
-    }
-    return 0
-}
-
-fn explore_matches_type(full: Str, want_types: StrVec) -> i64 {
-    if want_types.len() == 0 {
-        return 1
-    }
-    let is_sym = fs_stat_is_symlink(full)
-    let is_dir = if is_sym == 1 {
-        0
-    } else {
-        fs_stat_is_dir(full)
-    }
-    let is_file = if is_sym == 1 {
-        0
-    } else {
-        fs_stat_is_file(full)
-    }
-    var i = 0
-    while i < want_types.len() {
-        let t = want_types.get(i)
-        if (t.eq("f") == 1 || t.eq("file") == 1) && is_file == 1 {
-            return 1
-        }
-        if (t.eq("d") == 1 || t.eq("directory") == 1) && is_dir == 1 {
-            return 1
-        }
-        if (t.eq("l") == 1 || t.eq("symlink") == 1) && is_sym == 1 {
-            return 1
-        }
-        if (t.eq("x") == 1 || t.eq("executable") == 1) && is_file == 1 && fs_stat_mode(full) & 73 != 0 {
-            return 1
-        }
-        if t.eq("e") == 1 || t.eq("empty") == 1 {
-            if is_file == 1 && fs_stat_size(full) == 0 {
-                return 1
-            }
-            if is_dir == 1 && fs_readdir(full).len() == 0 {
-                return 1
-            }
         }
         i = i + 1
     }
@@ -289,7 +220,9 @@ pub fn tek_fd(args: StrVec) -> i64 {
     var size_mode = 0
     var size_bytes = 0
     let exts = svec_new()
+    defer svec_free(exts)
     let want_types = svec_new()
+    defer svec_free(want_types)
     let excludes = svec_new()
     let pos = svec_new()
     var stop_flags = 0
@@ -388,6 +321,7 @@ pub fn tek_fd(args: StrVec) -> i64 {
     }
     var pattern = ""
     let roots = svec_new()
+    defer svec_free(roots)
     if pos.len() >= 1 {
         pattern = pos.get(0)
         if pos.len() == 1 {
@@ -424,9 +358,11 @@ pub fn tek_fd(args: StrVec) -> i64 {
     let ext_bufs = arr_new(8)
     var ex_i = 0
     while ex_i < exts.len() {
-        var es = exts.get(ex_i).to_lower()
-        if es.starts_with(".") == 0 {
-            es = f".{es}"
+        let ext = exts.get(ex_i).to_lower()
+        let es = if ext.starts_with(".") == 0 {
+            f".{ext}"
+        } else {
+            ext
         }
         let _ = arr_push(ext_bufs, buf_from_str(es))
         ex_i = ex_i + 1
@@ -510,7 +446,7 @@ pub fn tek_fd(args: StrVec) -> i64 {
             } else if root_is_dot == 1 && d_len >= 2 && buf_get(cur_dir_buf, 0) == 46 && buf_get(cur_dir_buf, 1) == 47 {
                 disp_start = 2
             }
-            var disp_len = d_len - disp_start
+            let disp_len = d_len - disp_start
             let cur_ends_slash = if d_len > 0 && buf_get(cur_dir_buf, d_len - 1) == 47 {
                 1
             } else {
@@ -743,7 +679,9 @@ pub fn tek_fd(args: StrVec) -> i64 {
 
 fn ncdu_scan_tree(root: Str, excludes: StrVec, sizes_map: StrMap, counts_map: StrMap, kinds_map: StrMap, children_map: StrMap) -> i64 {
     let order = svec_new()
+    defer svec_free(order)
     let stack = svec_new()
+    defer svec_free(stack)
     let _ = stack.push(root)
     let _ = kinds_map.set_i64(root, 1)
     var top = 0
@@ -1416,7 +1354,10 @@ pub fn tek_ncdu(args: StrVec) -> i64 {
                 cursor = 0
                 scroll = 0
             } else if ev.len() == 1 && ev.eq("ctrl-c") == 0 {
-                filter_q = f"{filter_q}{ev}"
+                let _ = sbuf_begin()
+                let _ = sbuf_push_str(filter_q)
+                let _ = sbuf_push_str(ev)
+                filter_q = sbuf_finish()
                 cursor = 0
                 scroll = 0
             }

@@ -1,5 +1,8 @@
 //! Pure native Tektite implementations of Group 1 `/proc`, magic-byte, signal, and temp applets:
 //! `file`, `ts`, `kill`, `ps`, `pgrep`, `pkill`, `ss`, `netstat`, `lsof`, `top` (batch), `mktemp`.
+import native_more
+import native_sys
+
 pub fn is_all_digits(s: Str) -> i64 {
     let n = s.len()
     if n == 0 {
@@ -360,6 +363,7 @@ pub fn tek_file(args: StrVec) -> i64 {
     var brief = 0
     var mime = 0
     let files = svec_new()
+    defer svec_free(files)
     for a in args {
         if a.eq("-b") == 1 || a.eq("--brief") == 1 {
             brief = 1
@@ -369,7 +373,7 @@ pub fn tek_file(args: StrVec) -> i64 {
             let _ = files.push(a)
         }
     }
-    var rc = 0
+    let rc = 0
     for f in files {
         let desc = detect_file_type(f, mime)
         if brief == 1 {
@@ -561,6 +565,7 @@ pub fn tek_kill(args: StrVec) -> i64
     }
     var sig = "SIGTERM"
     let pids = svec_new()
+    defer svec_free(pids)
     var i = 0
     while i < args.len() {
         let a = args.get(i)
@@ -712,7 +717,8 @@ fn ps_col_value(col: Str, pid_s: Str, ppid_s: Str, uid_v: i64, user_s: Str, stat
 pub fn tek_ps(args: StrVec) -> i64 {
     var show_all = 0
     var aux_mode = 0
-    var fmt_spec = ""
+    let _ = sbuf_begin()
+    var has_format = 0
     var sort_spec = ""
     var i = 0
     while i < args.len() {
@@ -724,20 +730,23 @@ pub fn tek_ps(args: StrVec) -> i64 {
             aux_mode = 1
         } else if (a.eq("-o") == 1 || a.eq("--format") == 1) && i + 1 < args.len() {
             i = i + 1
-            if fmt_spec.len() > 0 {
-                fmt_spec = f"{fmt_spec},{args.get(i)}"
-            } else {
-                fmt_spec = args.get(i)
+            if has_format == 1 {
+                let _ = sbuf_push_str(",")
             }
+            let _ = sbuf_push_str(args.get(i))
+            has_format = 1
         } else if a.starts_with("-o") == 1 && a.len() > 2 {
             let part = a.slice(2, a.len())
-            if fmt_spec.len() > 0 {
-                fmt_spec = f"{fmt_spec},{part}"
-            } else {
-                fmt_spec = part
+            if has_format == 1 {
+                let _ = sbuf_push_str(",")
             }
+            let _ = sbuf_push_str(part)
+            has_format = 1
         } else if a.starts_with("--format=") == 1 {
-            fmt_spec = a.slice(9, a.len())
+            let _ = sbuf_finish()
+            let _ = sbuf_begin()
+            let _ = sbuf_push_str(a.slice(9, a.len()))
+            has_format = 1
         } else if a.eq("--sort") == 1 && i + 1 < args.len() {
             i = i + 1
             sort_spec = args.get(i)
@@ -746,6 +755,7 @@ pub fn tek_ps(args: StrVec) -> i64 {
         }
         i = i + 1
     }
+    let fmt_spec = sbuf_finish()
     let my_uid = sys_getuid()
     let entries = fs_readdir("/proc")
     let pids_v = arr_new(128)
@@ -1207,6 +1217,7 @@ pub fn tek_lsof(args: StrVec) -> i64 {
     }
     let _ = stdout_write("COMMAND          PID   USER     FD TYPE   NAME\n")
     let pids = svec_new()
+    defer svec_free(pids)
     if filter_pid.len() > 0 {
         let _ = pids.push(filter_pid)
     } else {
@@ -1361,7 +1372,7 @@ pub fn tek_mktemp(args: StrVec) -> i64 {
     let alpha = buf_from_str("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
     let tb = buf_from_str(tmpl)
     let tn = buf_len(tb)
-    var x_end = tn
+    let x_end = tn
     var x_start = tn
     while x_start > 0 && buf_get(tb, x_start - 1) == 88 {
         x_start = x_start - 1
