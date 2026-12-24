@@ -70,7 +70,6 @@ fn sed_subst_line(line: Str, pat: Str, rep: Str, global: i64, icase: i64) -> Str
     let pn = buf_len(pat_b)
     let out = buf_new(ln + 32)
     var pos = 0
-    var did = 0
     while pos <= ln {
         var hit = -1
         if anch_start == 1 {
@@ -116,7 +115,6 @@ fn sed_subst_line(line: Str, pat: Str, rep: Str, global: i64, icase: i64) -> Str
         }
         let _ = buf_free(rb)
         pos = hit + pn
-        did = 1
         if global == 0 || anch_start == 1 || anch_end == 1 {
             let _ = buf_push_buf(out, lb, pos, ln - pos)
             break
@@ -956,15 +954,15 @@ pub fn tek_awk(args: StrVec) -> i64 {
                                 continue
                             }
                             let n = buf_len(b)
-                            var pos = 0
-                            while pos < n {
-                                let nl = buf_find_byte(b, 10, pos)
+                            var line_start = 0
+                            while line_start < n {
+                                let nl = buf_find_byte(b, 10, line_start)
                                 var lend = n
                                 if nl >= 0 {
                                     lend = nl
                                 }
                                 var fi = 0
-                                var p = pos
+                                var p = line_start
                                 var cv_num = 0
                                 var sv_num = 0
                                 while p < lend && fi < max_col {
@@ -1026,9 +1024,9 @@ pub fn tek_awk(args: StrVec) -> i64 {
                                     total = total + sv_num
                                 }
                                 if nl >= 0 {
-                                    pos = nl + 1
+                                    line_start = nl + 1
                                 } else {
-                                    pos = n
+                                    line_start = n
                                 }
                             }
                             let _ = buf_free(b)

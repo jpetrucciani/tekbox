@@ -387,8 +387,6 @@ pub fn dispatch_applet(name: Str, args: StrVec) -> i64
             if ma.eq("-t") == 1 && mi + 1 < args.len() {
                 mi = mi + 1
                 want_type = args.get(mi)
-            } else if ma.starts_with("-") == 0 {
-                pos_count = pos_count + 1
             } else {
                 pos_count = pos_count + 1
             }

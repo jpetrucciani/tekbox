@@ -185,7 +185,7 @@ fn tr_expand_set(spec: Str) -> i64 {
             i = i + 1
         }
         if i + 1 < n && buf_get(raw, i) == 45 {
-            var hi = buf_get(raw, i + 1)
+            let hi = buf_get(raw, i + 1)
             i = i + 2
             var k = ch
             while k <= hi {
@@ -1922,7 +1922,7 @@ pub fn tek_split(args: StrVec) -> i64 {
             let _ = buf_push_buf(out, b, pos, take)
             pos = pos + take
         } else {
-            var start = pos
+            let start = pos
             var cnt = 0
             while pos < n && cnt < chunk {
                 let nl = buf_find_byte(b, 10, pos)

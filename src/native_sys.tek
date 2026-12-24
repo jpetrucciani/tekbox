@@ -1030,23 +1030,23 @@ pub fn tek_route_list(numeric: i64) -> i64 {
         if numeric == 0 && gw.eq("0.0.0.0") == 1 {
             gw = "*"
         }
-        var fl = ""
+        let _ = sbuf_begin()
         if fl_v & 1 != 0 {
-            fl = f"{fl}U"
+            let _ = sbuf_push_str("U")
         }
         if fl_v & 2 != 0 {
-            fl = f"{fl}G"
+            let _ = sbuf_push_str("G")
         }
         if fl_v & 4 != 0 {
-            fl = f"{fl}H"
+            let _ = sbuf_push_str("H")
         }
         if fl_v & 8 != 0 {
-            fl = f"{fl}R"
+            let _ = sbuf_push_str("R")
         }
         let c0 = dst.pad_right(15)
         let c1 = gw.pad_right(15)
         let c2 = mask.pad_right(15)
-        let c3 = fl.pad_right(5)
+        let c3 = sbuf_finish().pad_right(5)
         let c4 = met.pad_right(6)
         let c5 = refc.pad_right(6)
         let c6 = usec.pad_right(3)
@@ -1093,11 +1093,14 @@ pub fn tek_uuid(args: StrVec) -> i64 {
             let _ = buf_set(raw, 3, ushr(ms, 16) & 255)
             let _ = buf_set(raw, 4, ushr(ms, 8) & 255)
             let _ = buf_set(raw, 5, ms & 255)
-            let _ = buf_set(raw, 6, buf_get(raw, 6) & 15 | 112)
+            let low = buf_get(raw, 6) & 15
+            let _ = buf_set(raw, 6, low | 112)
         } else {
-            let _ = buf_set(raw, 6, buf_get(raw, 6) & 15 | 64)
+            let low = buf_get(raw, 6) & 15
+            let _ = buf_set(raw, 6, low | 64)
         }
-        let _ = buf_set(raw, 8, buf_get(raw, 8) & 63 | 128)
+        let low = buf_get(raw, 8) & 63
+        let _ = buf_set(raw, 8, low | 128)
         let start = buf_len(out)
         var bi = 0
         while bi < 16 {
