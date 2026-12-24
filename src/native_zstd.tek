@@ -104,7 +104,8 @@ fn zstd_rb_read(inp: i64, rb: i64, nbits: i64) -> i64 {
         bb = bb & (1 << shift) - 1
         bc = shift
     } else {
-        val = bb << nbits - bc & (1 << nbits) - 1
+        let shift = nbits - bc
+        val = bb << shift & (1 << nbits) - 1
         bb = 0
         bc = 0
     }
@@ -260,7 +261,8 @@ fn zstd_fse_read_table(inp: i64, off: i64, end_off: i64, max_sym: i64, max_al: i
         }
         let max_v = 2 * thresh - 1 - rem
         var cnt = 0
-        let low = bb & (1 << nb - 1) - 1
+        let shift = nb - 1
+        let low = bb & (1 << shift) - 1
         if low < max_v {
             cnt = low
             bb = ushr(bb, nb - 1)
@@ -597,7 +599,8 @@ fn zstd_huff_read_table(inp: i64, off: i64, end_off: i64, huff_tbl: i64) -> i64 
                 let _ = arr_free(weights)
                 return -1
             }
-            total_w = total_w + (1 << w - 1)
+            let shift = w - 1
+            total_w = total_w + (1 << shift)
         }
         i = i + 1
     }
@@ -634,7 +637,8 @@ fn zstd_huff_read_table(inp: i64, off: i64, end_off: i64, huff_tbl: i64) -> i64 
     var w = 1
     while w <= max_bits {
         let _ = arr_set(rank_idx, w, cur_idx)
-        cur_idx = cur_idx + (arr_get(rank_cnt, w) << w - 1)
+        let shift = w - 1
+        cur_idx = cur_idx + (arr_get(rank_cnt, w) << shift)
         w = w + 1
     }
     let ts = 1 << max_bits
@@ -652,7 +656,8 @@ fn zstd_huff_read_table(inp: i64, off: i64, end_off: i64, huff_tbl: i64) -> i64 
         let wt = arr_get(weights, i)
         if wt > 0 {
             let nb = max_bits + 1 - wt
-            let span = 1 << wt - 1
+            let shift = wt - 1
+            let span = 1 << shift
             let base = arr_get(rank_idx, wt)
             var k = 0
             while k < span {
@@ -694,7 +699,8 @@ fn zstd_huff_decode_stream(inp: i64, start_off: i64, byte_len: i64, huff_tbl: i6
         if bc >= max_bits {
             peek = ushr(bb, bc - max_bits) & mask
         } else {
-            peek = bb << max_bits - bc & mask
+            let shift = max_bits - bc
+            peek = bb << shift & mask
         }
         let sym = arr_get(huff_tbl, 2 + peek)
         let nb = arr_get(huff_tbl, 2 + ts + peek)
@@ -1015,7 +1021,8 @@ pub fn zstd_decompress_buf(inp: i64, max_out: i64) -> i64 {
                         err = 1
                         break
                     }
-                    num_seq = (b0 - 128 << 8) + buf_get(inp, bp)
+                    let high = b0 - 128
+                    num_seq = (high << 8) + buf_get(inp, bp)
                     bp = bp + 1
                 } else {
                     if bp + 2 > blk_end {

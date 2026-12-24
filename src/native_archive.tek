@@ -1,61 +1,6 @@
 //! Pure native Tektite implementations of Group 2A archive & compression applets:
 //! `gzip`, `gunzip`, `zcat` (full RFC 1951 DEFLATE + RFC 1952 gzip) and
 //! `tar` (POSIX ustar/PAX + auto-gzip + symlink/traversal/setuid/gzip-bomb hardening).
-fn crc32_ieee_slicing8_table() -> i64 {
-    let tbl = arr_new(2048)
-    let _ = arr_resize(tbl, 2048)
-    var i = 0
-    while i < 256 {
-        var c = i
-        var b = 0
-        while b < 8 {
-            if c & 1 != 0 {
-                c = ushr(c, 1) ^ 3988292384
-            } else {
-                c = ushr(c, 1)
-            }
-            b = b + 1
-        }
-        let _ = arr_set(tbl, i, c & 4294967295)
-        i = i + 1
-    }
-    var t = 1
-    while t < 8 {
-        let prev_base = (t - 1) * 256
-        let cur_base = t * 256
-        i = 0
-        while i < 256 {
-            let prev = arr_get(tbl, prev_base + i)
-            let v = (ushr(prev, 8) ^ arr_get(tbl, prev & 255)) & 4294967295
-            let _ = arr_set(tbl, cur_base + i, v)
-            i = i + 1
-        }
-        t = t + 1
-    }
-    return tbl
-}
-
-fn crc32_ieee_buf(b: i64, off: i64, len: i64) -> i64 {
-    let tbl = crc32_ieee_slicing8_table()
-    var crc = 4294967295
-    var i = off
-    let end = off + len
-    let end8 = end - (end - off & 7)
-    while i < end8 {
-        let q = buf_read_u64_le(b, i)
-        let lo = (q ^ crc) & 4294967295
-        let hi = ushr(q, 32)
-        crc = arr_get(tbl, 1792 + (lo & 255)) ^ arr_get(tbl, 1536 + (ushr(lo, 8) & 255)) ^ arr_get(tbl, 1280 + (ushr(lo, 16) & 255)) ^ arr_get(tbl, 1024 + (ushr(lo, 24) & 255)) ^ arr_get(tbl, 768 + (hi & 255)) ^ arr_get(tbl, 512 + (ushr(hi, 8) & 255)) ^ arr_get(tbl, 256 + (ushr(hi, 16) & 255)) ^ arr_get(tbl, ushr(hi, 24) & 255)
-        i = i + 8
-    }
-    while i < end {
-        crc = arr_get(tbl, (crc ^ buf_get(b, i)) & 255) ^ ushr(crc, 8)
-        i = i + 1
-    }
-    let _ = arr_free(tbl)
-    return (crc ^ 4294967295) & 4294967295
-}
-
 fn huff_build(lengths: i64, num_syms: i64, tbl: i64) -> i64 {
     var i = 0
     while i < 48 {
@@ -154,7 +99,8 @@ fn huff_decode(inp: i64, st: i64, tbl: i64) -> i64 {
     var code = 0
     var bits = 1
     while bits <= 15 {
-        code = code << 1 | bb & 1
+        let bit = bb & 1
+        code = code << 1 | bit
         bb = ushr(bb, 1)
         bc = bc - 1
         let cnt = arr_get(tbl, bits)
@@ -586,33 +532,12 @@ fn bit_reverse(v: i64, bits: i64) -> i64 {
     var x = v
     var i = 0
     while i < bits {
-        r = r << 1 | x & 1
+        let bit = x & 1
+        r = r << 1 | bit
         x = ushr(x, 1)
         i = i + 1
     }
     return r
-}
-
-fn bw_put(out: i64, st: i64, val: i64, nbits: i64) -> i64 {
-    var bb = arr_get(st, 0) | (val & (1 << nbits) - 1) << arr_get(st, 1)
-    var bc = arr_get(st, 1) + nbits
-    while bc >= 8 {
-        let _ = buf_push(out, bb & 255)
-        bb = ushr(bb, 8)
-        bc = bc - 8
-    }
-    let _ = arr_set(st, 0, bb)
-    let _ = arr_set(st, 1, bc)
-    return 0
-}
-
-fn bw_flush(out: i64, st: i64) -> i64 {
-    if arr_get(st, 1) > 0 {
-        let _ = buf_push(out, arr_get(st, 0) & 255)
-        let _ = arr_set(st, 0, 0)
-        let _ = arr_set(st, 1, 0)
-    }
-    return 0
 }
 
 pub fn gzip_compress_buf(inp: i64) -> i64 {
@@ -879,7 +804,8 @@ pub fn gzip_compress_buf(inp: i64) -> i64 {
             bc = bc + lb
             let lex = arr_get(len_extra, sym_i)
             if lex > 0 {
-                bb = bb | best_len - arr_get(len_base, sym_i) << bc
+                let extra = best_len - arr_get(len_base, sym_i)
+                bb = bb | extra << bc
                 bc = bc + lex
             }
             var di = 0
@@ -902,7 +828,8 @@ pub fn gzip_compress_buf(inp: i64) -> i64 {
             bc = bc + 5
             let dex = arr_get(dist_extra, di)
             if dex > 0 {
-                bb = bb | best_dist - arr_get(dist_base, di) << bc
+                let extra = best_dist - arr_get(dist_base, di)
+                bb = bb | extra << bc
                 bc = bc + dex
             }
             if bc >= 32 {
@@ -1501,10 +1428,12 @@ pub fn tek_tar(args: StrVec) -> i64 {
             let _ = buf_free(tar_buf)
             return 1
         }
-        var ename = tar_read_cstr(tar_buf, off, 100)
+        let short_name = tar_read_cstr(tar_buf, off, 100)
         let prefix = tar_read_cstr(tar_buf, off + 345, 155)
-        if prefix.len() > 0 {
-            ename = f"{prefix}/{ename}"
+        var ename = if prefix.len() > 0 {
+            f"{prefix}/{short_name}"
+        } else {
+            short_name
         }
         if next_long_name.len() > 0 {
             ename = next_long_name
@@ -1532,7 +1461,7 @@ pub fn tek_tar(args: StrVec) -> i64 {
             next_long_link = tar_read_cstr(tar_buf, data_off, fsize)
             continue
         }
-        var link_override = next_long_link
+        let link_override = next_long_link
         next_long_link = ""
         if tflag == 120 || tflag == 103 {
             continue
