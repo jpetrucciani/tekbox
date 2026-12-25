@@ -635,6 +635,35 @@ fn push_padded_i64(out: i64, val: i64, width: i64) -> i64 {
     return 0
 }
 
+fn count_words(b: i64, ws: i64, bytes: i64) -> i64 {
+    var words = 0
+    var in_w = 0
+    var i = 0
+    let n4 = bytes - (bytes & 3)
+    while i < n4 {
+        let nw0 = buf_get(ws, buf_get(b, i)) ^ 1
+        words = words + (nw0 & (in_w ^ 1))
+        in_w = nw0
+        let nw1 = buf_get(ws, buf_get(b, i + 1)) ^ 1
+        words = words + (nw1 & (in_w ^ 1))
+        in_w = nw1
+        let nw2 = buf_get(ws, buf_get(b, i + 2)) ^ 1
+        words = words + (nw2 & (in_w ^ 1))
+        in_w = nw2
+        let nw3 = buf_get(ws, buf_get(b, i + 3)) ^ 1
+        words = words + (nw3 & (in_w ^ 1))
+        in_w = nw3
+        i = i + 4
+    }
+    while i < bytes {
+        let nw = buf_get(ws, buf_get(b, i)) ^ 1
+        words = words + (nw & (in_w ^ 1))
+        in_w = nw
+        i = i + 1
+    }
+    return words
+}
+
 pub fn tek_wc(args: StrVec) -> i64 {
     var want_l = 0
     var want_w = 0
@@ -706,31 +735,7 @@ pub fn tek_wc(args: StrVec) -> i64 {
                 if want_l == 1 {
                     lines = buf_count_byte(b, 10)
                 }
-                var in_w = 0
-                var i = 0
-                let n4 = bytes - (bytes & 3)
-                while i < n4 {
-                    let w = buf_read_u32_le(b, i)
-                    let nw0 = buf_get(ws, w & 255) ^ 1
-                    words = words + (nw0 & (in_w ^ 1))
-                    in_w = nw0
-                    let nw1 = buf_get(ws, ushr(w, 8) & 255) ^ 1
-                    words = words + (nw1 & (in_w ^ 1))
-                    in_w = nw1
-                    let nw2 = buf_get(ws, ushr(w, 16) & 255) ^ 1
-                    words = words + (nw2 & (in_w ^ 1))
-                    in_w = nw2
-                    let nw3 = buf_get(ws, ushr(w, 24) & 255) ^ 1
-                    words = words + (nw3 & (in_w ^ 1))
-                    in_w = nw3
-                    i = i + 4
-                }
-                while i < bytes {
-                    let nw = buf_get(ws, buf_get(b, i)) ^ 1
-                    words = words + (nw & (in_w ^ 1))
-                    in_w = nw
-                    i = i + 1
-                }
+                words = count_words(b, ws, bytes)
                 let _ = buf_free(ws)
             } else {
                 var in_word = 0

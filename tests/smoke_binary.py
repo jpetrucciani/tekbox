@@ -127,6 +127,18 @@ def test_text_crypto_and_lang_applets(bin_path: str, tmp: Path) -> None:
         str(len(data)),
     ]
 
+    # Exercise all tail lengths after the four-byte word scan.
+    for tail in (b"", b"x", b" x", b"x y"):
+        sample = b"a\tb\nc\vd\fe\rf " + tail
+        counts = run([bin_path, "wc", "-lwc"], input_bytes=sample).stdout.split()
+        assert list(map(int, counts)) == [1, len(sample.split()), len(sample)]
+
+    # Cover the padding boundary, full blocks and a partial final block.
+    for size in (0, 111, 112, 127, 128, 129, 257):
+        sample = (bytes(range(256)) * 2)[:size]
+        digest = run([bin_path, "sha512sum"], input_bytes=sample).stdout
+        assert digest == f"{hashlib.sha512(sample).hexdigest()}  -\n".encode()
+
     b64 = run([bin_path, "base64"], input_bytes=b"hello tekbox").stdout
     assert run([bin_path, "base64", "-d"], input_bytes=b64).stdout == b"hello tekbox"
 
