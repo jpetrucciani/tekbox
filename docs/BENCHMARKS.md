@@ -66,14 +66,14 @@ Times are median milliseconds, baseline → candidate, including startup and
 file I/O. The paired runner checks every exit status and every byte of
 stdout against GNU coreutils on the same 8,387,302-byte CSV.
 
-| Comparison | sha512sum | wc -lwc | wc -w | wc -l |
-| --- | ---: | ---: | ---: | ---: |
-| Original T-0432 observation, 0.2.2 → 0.3.0 | 16.97 → 42.23 | 6.11 → 8.29 | — | — |
+| Comparison                                  |     sha512sum |     wc -lwc |       wc -w |       wc -l |
+| ------------------------------------------- | ------------: | ----------: | ----------: | ----------: |
+| Original T-0432 observation, 0.2.2 → 0.3.0  | 16.97 → 42.23 | 6.11 → 8.29 |           — |           — |
 | Same development environment, 0.2.2 → 0.3.0 | 17.14 → 39.53 | 6.43 → 6.81 | 5.79 → 5.67 | 1.72 → 1.73 |
-| Same 0.3.0 build with fortification added | 39.76 → 42.19 | 6.21 → 7.45 | 5.36 → 6.78 | 1.76 → 1.97 |
-| Nix packages, 0.2.2 → 0.3.0 | 41.54 → 42.14 | 8.52 → 9.06 | 7.40 → 7.37 | 2.14 → 2.18 |
-| Development 0.3.0, original → fixed | 40.19 → 15.27 | 6.48 → 6.06 | 5.40 → 4.77 | 1.69 → 1.75 |
-| Nix package 0.3.2, original → fixed | 42.36 → 18.17 | 8.18 → 6.32 | 6.95 → 4.98 | 2.12 → 2.18 |
+| Same 0.3.0 build with fortification added   | 39.76 → 42.19 | 6.21 → 7.45 | 5.36 → 6.78 | 1.76 → 1.97 |
+| Nix packages, 0.2.2 → 0.3.0                 | 41.54 → 42.14 | 8.52 → 9.06 | 7.40 → 7.37 | 2.14 → 2.18 |
+| Development 0.3.0, original → fixed         | 40.19 → 15.27 | 6.48 → 6.06 | 5.40 → 4.77 | 1.69 → 1.75 |
+| Nix package 0.3.2, original → fixed         | 42.36 → 18.17 | 8.18 → 6.32 | 6.95 → 4.98 | 2.12 → 2.18 |
 
 ### What changed
 

@@ -31,7 +31,9 @@ def main() -> None:
                     if pair >= 2:
                         samples[index].append(elapsed)
             before, after = map(statistics.median, samples)
-            print(f"{' '.join(command):12} {before:7.2f} {after:7.2f} {after / before:.2f}x")
+            print(
+                f"{' '.join(command):12} {before:7.2f} {after:7.2f} {after / before:.2f}x"
+            )
 
 
 if __name__ == "__main__":
