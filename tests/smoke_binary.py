@@ -127,6 +127,15 @@ def test_text_crypto_and_lang_applets(bin_path: str, tmp: Path) -> None:
         str(len(data)),
     ]
 
+    # Place LF + VT at every offset in an eight-byte scan, including across blocks.
+    samples = [b" " * offset + b"\n\vaaaaaa" for offset in range(8)]
+    samples.extend([b"\n\v\v\x8a" * 64 + b"\n", b"\n" * 257])
+    for sample in samples:
+        lines = sample.count(b"\n")
+        assert int(run([bin_path, "wc", "-l"], input_bytes=sample).stdout) == lines
+        counts = run([bin_path, "wc", "-lwc"], input_bytes=sample).stdout.split()
+        assert list(map(int, counts)) == [lines, len(sample.split()), len(sample)]
+
     # Exercise all tail lengths after the four-byte word scan.
     for tail in (b"", b"x", b" x", b"x y"):
         sample = b"a\tb\nc\vd\fe\rf " + tail
