@@ -907,20 +907,16 @@ pub fn tek_head(args: StrVec) -> i64 {
             i = i + 1
             let s = args.get(i)
             if s.starts_with("+") == 1 {
-                from_start = 1
                 count = s.slice(1, s.len()).to_i64(1)
             } else {
-                from_start = 0
                 count = s.to_i64(10)
             }
             mode_bytes = 1
         } else if a.starts_with("-c") == 1 {
             let s = a.slice(2, a.len())
             if s.starts_with("+") == 1 {
-                from_start = 1
                 count = s.slice(1, s.len()).to_i64(1)
             } else {
-                from_start = 0
                 count = s.to_i64(10)
             }
             mode_bytes = 1

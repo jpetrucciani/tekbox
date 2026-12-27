@@ -4,6 +4,18 @@ All notable changes to `tekbox` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-26
+
+### Changed
+
+- **Updated the pinned Tektite toolchain through 0.3.2** (`default.nix`). The explicit imports in `src/native_net.tek` and `src/native_proc.tek` keep downstream Nix builds free of import patches.
+- **Investigated `sha512sum` and `wc` performance on Tektite 0.3.0** (`src/native_more.tek`, `src/native_text.tek`, `docs/BENCHMARKS.md`). Limited SHA-512 loop unrolling, streamlined byte reads in `wc`, and added paired benchmarks (#6).
+
+### Fixed
+
+- **Restored Tektite 0.4.0 compatibility** (`src/native_text.tek`). Removed four writes to the undeclared `from_start` variable in `tek_head` without changing how `head` or `tail` handles byte counts.
+- **Corrected `wc` newline counts** (`src/native_text.tek`, `tests/smoke_binary.py`). A vertical tab immediately after a newline no longer counts as another newline (#7).
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

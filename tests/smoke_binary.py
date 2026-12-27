@@ -297,8 +297,11 @@ def test_prerelease_fixes(bin_path: str, tmp: Path) -> None:
         b"alpha one\ngamma three\n"
     )
 
-    # 6. tail -c +N
-    assert run([bin_path, "tail", "-c", "+4"], input_bytes=b"abcdef").stdout == b"def"
+    # 6. head counts bytes, while tail treats +N as a one-based offset.
+    for args in (["-c", "4"], ["-c4"], ["-c", "+4"], ["-c+4"]):
+        assert run([bin_path, "head", *args], input_bytes=b"abcdef").stdout == b"abcd"
+    for args in (["-c", "+4"], ["-c+4"]):
+        assert run([bin_path, "tail", *args], input_bytes=b"abcdef").stdout == b"def"
 
     # 7. du lists subdirectories without -s and summarizes with -s
     du_root = tmp / "du_tree"
