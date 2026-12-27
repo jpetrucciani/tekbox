@@ -276,3 +276,151 @@ before=$(nix-build "$work/base/default.nix" -A pkg --no-out-link)
 after=$(nix-build -A pkg --no-out-link)
 python3 -B benches/paired_applets.py "$before/bin/tekbox" "$after/bin/tekbox"
 ```
+
+## Tektite 0.4.1 regression investigation (T-0611)
+
+These x86_64 Linux measurements build the source at `fb730b1` with
+Tektite 0.4.0 and 0.4.1 in the same development shell, using static musl
+and GCC 16.2 on a Ryzen 9 5900X. The package row compares the Nix packages
+at `fb730b1` and `6d1238d` with package hardening enabled. Times are median
+wall ms from [`paired_applets.py`](../benches/paired_applets.py): 14 timed
+pairs after two warmup pairs, alternating order, pinned to one CPU with
+`taskset`. Every invocation must exit successfully and reproduce the
+reference stdout. All 19 `compare_applets.py` workloads passed host
+parity on the 0.4.1 development and package builds.
+
+| Paired comparison                  |        true |       wc -l |       wc -w |     wc -lwc |        base64 |     zstd -c |     gzip -c |        zcat | cut -d, -f2 |
+| ---------------------------------- | ----------: | ----------: | ----------: | ----------: | ------------: | ----------: | ----------: | ----------: | ----------: |
+| Development, 0.4.0 → 0.4.1         | 0.50 → 0.67 | 1.26 → 1.42 | 3.78 → 4.57 | 4.46 → 5.26 |   8.47 → 8.67 | 0.89 → 1.06 | 1.68 → 1.86 | 2.34 → 2.53 | 5.48 → 4.18 |
+| 0.4.1 → 0.4.1 with fast strings on | 0.66 → 0.50 | 1.43 → 1.26 | 4.57 → 4.40 | 5.27 → 5.10 |   8.80 → 8.62 | 1.06 → 0.89 | 1.85 → 1.68 | 2.52 → 2.36 | 4.22 → 4.05 |
+| 0.4.0 → 0.4.1 with fast strings on | 0.49 → 0.50 | 1.26 → 1.26 | 3.81 → 4.42 | 4.49 → 5.11 |   8.62 → 8.65 | 0.88 → 0.89 | 1.68 → 1.68 | 2.35 → 2.36 | 5.51 → 4.05 |
+| Nix packages, 0.4.0 → 0.4.1        | 0.47 → 0.63 | 1.57 → 1.75 | 3.77 → 3.93 | 4.78 → 4.95 | 10.81 → 10.98 | 0.99 → 1.14 | 1.75 → 1.91 | 2.31 → 2.48 | 5.49 → 4.21 |
+
+Every applet pays the same 0.16 to 0.18 ms at startup, which is about a
+third of `true`, 19% of `zstd -c` on 1 MiB and 2% of `base64` on 8 MiB. Only the
+word-counting rows of the development build lose more. `cut` keeps its
+0.4.1 speedup in both builds. The larger T-0608 figures for `wc -l`
+(1.45 → 2.09 ms) and `base64` (9.43 → 13.17 ms) did not reproduce. In
+unpinned seven-run comparisons on this shared host, repeated runs of one
+binary differed by more than those gaps.
+
+### What changed
+
+Both compilers emit byte-identical C shards for this source. The
+differences are the runtime archive and two helpers in the generated
+`tk_common.h`.
+
+**Startup.** 0.4.1 changed `TK_RT_STR_FAST_OK` in
+`libtektite_runtime_core.a` from an initialized 1 (`.data`) to 0
+(`.bss`). Its changelog says the flag was cleared because the core tier
+does not populate `TK_RT_STR_CHUNKS`. The generated header also tests
+the same flag before using the lock-free string arena in
+`tk_fstr_new_view` and `tk_fstr_new_utf8`, which does not depend on that
+table. With the flag clear each of the 1,342 literals registered by
+`tk_init_lits` goes through `tk_rt_str_new_utf8` and `insert_str_global`
+with a heap allocation, as does every string created later. `tekbox true`
+went from 9 to 34 `mmap` calls. The linked 0.4.1 binary contains no
+store to the flag.
+
+The control in the second and third rows links the unchanged 0.4.1
+objects and runtime with one extra object whose constructor stores 1 in
+the flag. It restores 0.4.0 timings on every row except word counting.
+This is a diagnostic only. tekbox has no supported way to set a runtime
+flag or add link inputs, and the flag is not a public interface, so no
+source or build change is made here.
+
+**Word counting.** `tk_fn_count_words` has identical instructions in
+both development builds. Other functions changed size with the new
+`tk_buf_push_buf` and `tk_buf_copy_range` helpers, and its address moved
+from offset 0 to 48 modulo 64. Relinking the 0.4.1 objects with the
+function at offsets 0, 16, 32 and 48 gave `wc -w` medians of 4.10, 4.11,
+4.10 and 4.70 ms over 100 alternating pairs, against 3.92 for 0.4.0 and
+4.74 for the default 0.4.1 link. The first three equal 0.4.0 plus the
+startup cost. The package build shows no such loss. As with SHA-512 in
+T-0574, the best placement can vary with CPU and flags, so the applet
+source is unchanged.
+
+**cut.** The speedup follows the generated code. 0.4.1 objects linked
+with the 0.4.0 runtime took 4.23 ms and 0.4.0 objects with the 0.4.1
+runtime took 5.95 ms. The header's only functional change is the inline
+copy of at most 16 bytes in `tk_buf_push_buf` and `tk_buf_copy_range`.
+
+### Upstream reproducer
+
+Any program that links the core runtime tier shows the string slowdown.
+Build this file with each compiler in the same shell.
+
+```tektite
+fn main() -> i64 {
+    let argv0 = cli_argv0()
+    let b = buf_new(64)
+    var total = argv0.len() - argv0.len()
+    var i = 0
+    while i < 2000000 {
+        let _ = buf_resize(b, 0)
+        let _ = buf_push_i64(b, i)
+        let s = buf_to_str(b, 0, buf_len(b))
+        total = total + s.len()
+        i = i + 1
+    }
+    let _ = stdout_write(f"{total}\n")
+    return 0
+}
+```
+
+```bash
+tektite build --release --static main.tek -o repro
+time ./repro
+strace -c -e trace=mmap,brk ./repro
+```
+
+Both builds print `12888890`. Over 20 pairs 0.4.0 took a median of 65.9 ms with 109
+`mmap` and 3 `brk` calls. 0.4.1 took 192.4 ms with 5,246 and 1,704.
+Without the `cli_argv0()` call the program links no runtime archive and
+both versions take about 65 ms.
+
+### Reproduction
+
+Run in the development shell with `strace` and `taskset` available. Capture the 0.4.1 link arguments with a wrapper around
+`TEKTITE_CC_X86_64_UNKNOWN_LINUX_MUSL` to replay them for the controls.
+
+```bash
+mkdir -p tmp
+work=$(mktemp -d "$PWD/tmp/regression.XXXXXX")
+mkdir "$work/base" "$work/head"
+git archive fb730b1 | tar -x -C "$work/base"
+git archive 6d1238d | tar -x -C "$work/head"
+old=$(nix-shell "$work/base/default.nix" -A shell --pure --run 'command -v tektite')
+(cd "$work/base" && "$old" build --release --static -o "$work/old")
+(cd "$work/base" && tektite build --release --static -o "$work/new")
+taskset -c 7 python3 -B benches/paired_applets.py "$work"/{old,new}
+before=$(nix-build "$work/base/default.nix" -A pkg --no-out-link)
+after=$(nix-build "$work/head/default.nix" -A pkg --no-out-link)
+taskset -c 7 python3 -B benches/paired_applets.py "$before/bin/tekbox" "$after/bin/tekbox"
+strace -c -e trace=mmap "$work/old" true
+strace -c -e trace=mmap "$work/new" true
+```
+
+For the fast string control, compile this file with the musl compiler
+and append the object to the replayed link arguments.
+
+```c
+#include <stdatomic.h>
+#include <stdint.h>
+extern _Atomic uint64_t TK_RT_STR_FAST_OK;
+__attribute__((constructor)) static void fast_ok(void) { atomic_store(&TK_RT_STR_FAST_OK, 1); }
+```
+
+For the placement control, replay the link with `-Wl,-T,place.ld` and
+without `-Wl,--strip-all`, setting the first offset to 0, 16, 32 or 48.
+Confirm each address with `x86_64-unknown-linux-musl-nm`.
+
+```ld
+SECTIONS {
+  .test : ALIGN(64) {
+    . += 0;
+    *(.text.tk_fn_count_words)
+    . = 0x500;
+  }
+} INSERT BEFORE .text;
+```
