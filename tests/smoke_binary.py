@@ -180,7 +180,9 @@ def test_codecs_and_tar_confinement(bin_path: str, tmp: Path) -> None:
 
     # Overlapping DEFLATE matches with short periods and a partial final copy.
     repeated = b"a" * 65537 + b"abcde" * 14001
-    assert run([bin_path, "zcat"], input_bytes=gzip.compress(repeated)).stdout == repeated
+    assert (
+        run([bin_path, "zcat"], input_bytes=gzip.compress(repeated)).stdout == repeated
+    )
 
     zst = run([bin_path, "zstd", "-c"], input_bytes=payload).stdout
     assert run([bin_path, "zstdcat"], input_bytes=zst).stdout == payload
