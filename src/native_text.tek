@@ -1496,8 +1496,8 @@ pub fn tek_cut(args: StrVec) -> i64 {
                 }
                 let _ = buf_push(out, 10)
             } else {
-                let first_d = buf_find_byte(b, delim, pos)
-                if first_d < 0 || first_d >= end {
+                let first_d = buf_find_byte_range(b, delim, pos, end)
+                if first_d < 0 {
                     if only_delim == 0 {
                         let _ = buf_push_buf(out, b, pos, end - pos)
                         let _ = buf_push(out, 10)
@@ -1509,11 +1509,11 @@ pub fn tek_cut(args: StrVec) -> i64 {
                     while fidx <= max_f {
                         var nd = first_d
                         if fidx > 1 {
-                            nd = buf_find_byte(b, delim, fp)
+                            nd = buf_find_byte_range(b, delim, fp, end)
                         }
                         var fend = end
                         var has_more = 0
-                        if nd >= 0 && nd < end {
+                        if nd >= 0 {
                             fend = nd
                             has_more = 1
                         }

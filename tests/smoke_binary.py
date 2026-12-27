@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import http.client
 import os
@@ -106,6 +107,13 @@ def test_text_crypto_and_lang_applets(bin_path: str, tmp: Path) -> None:
     f.write_bytes(data)
 
     assert run([bin_path, "cut", "-d,", "-f2", str(f)]).stdout == b"10\n20\n30\n"
+    rows = b"plain\na,,c\nx,y,\nlast,z"
+    assert run([bin_path, "cut", "-d,", "-f2"], input_bytes=rows).stdout == (
+        b"plain\n\ny\nz\n"
+    )
+    assert run([bin_path, "cut", "-s", "-d,", "-f1,3"], input_bytes=rows).stdout == (
+        b"a,c\nx,\nlast\n"
+    )
     assert run([bin_path, "grep", "beta", str(f)]).stdout == b"beta,20\n"
     assert (
         run([bin_path, "sed", "s/beta/BETA/g", str(f)]).stdout
@@ -169,6 +177,12 @@ def test_codecs_and_tar_confinement(bin_path: str, tmp: Path) -> None:
     payload = b"tekbox compression parity payload\n" * 64
     gz = run([bin_path, "gzip", "-c"], input_bytes=payload).stdout
     assert run([bin_path, "zcat"], input_bytes=gz).stdout == payload
+
+    # Overlapping DEFLATE matches with short periods and a partial final copy.
+    repeated = b"a" * 65537 + b"abcde" * 14001
+    assert (
+        run([bin_path, "zcat"], input_bytes=gzip.compress(repeated)).stdout == repeated
+    )
 
     zst = run([bin_path, "zstd", "-c"], input_bytes=payload).stdout
     assert run([bin_path, "zstdcat"], input_bytes=zst).stdout == payload

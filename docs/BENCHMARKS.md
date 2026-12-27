@@ -160,3 +160,119 @@ Use `x86_64-unknown-linux-musl-nm -S` and
 `tk_fn_sha512_compress_block.isra.0` and the word scan in `tk_fn_tek_wc`.
 On the revised 0.3.0 development build the compression symbol measured
 0x278b bytes with 351 frame-relative references.
+
+## Tektite 0.4.0 regression investigation (T-0574)
+
+These x86_64 Linux measurements use the same source at `639f892` for
+both compilers, then the revised applets on 0.4.0. All builds used
+static musl and GCC 16.2. The development builds used the same shell
+and wrapper. The Nix package comparison keeps package hardening enabled.
+
+Median wall times in ms on a Ryzen 9 5950X. The first three rows use
+`compare_applets.py` with two warmups and seven runs. All 19 workloads
+passed host parity on each build. The remaining rows use 14 timed
+pairs after two warmup pairs, alternating order and checking exact host
+stdout and successful exit on every invocation.
+
+| Build or paired comparison              |     sha512sum | cut -d, -f2 |        zcat |
+| --------------------------------------- | ------------: | ----------: | ----------: |
+| 0.3.2                                   |         15.14 |        5.67 |        4.08 |
+| 0.4.0                                   |         16.85 |        7.04 |        5.00 |
+| 0.4.0 revised                           |         16.75 |        6.21 |        2.71 |
+| Paired 0.3.2 → 0.4.0                    | 15.37 → 16.73 | 5.66 → 6.96 | 4.11 → 5.01 |
+| Paired 0.4.0 original → revised         | 16.72 → 16.71 | 6.93 → 6.19 | 5.05 → 2.89 |
+| Paired 0.4.0 revised → original         | 16.59 → 16.62 | 6.18 → 6.96 | 2.93 → 4.96 |
+| Paired 0.4.0 package original → revised | 18.80 → 19.16 | 6.85 → 6.27 | 4.89 → 2.90 |
+
+The paired development runs recover about half the cut loss and more
+than the zcat loss. SHA-512 regressed about 9% here, less than the
+original 15.20 → 18.69 ms observation. Neither build shows a reliable
+SHA-512 improvement from the applet changes.
+
+### What changed
+
+**cut.** The 0.3.2 C backend called `tk_buf_find_byte`, which scans
+16 bytes at a time with SSE2 on this target. In 0.4.0 the three searches
+in `tek_cut` became direct `memchr` calls on cached pointers. The new
+`buf_find_byte_range` helper uses the vector scan and limits both field
+searches to the current line. This also avoids repeatedly searching the
+rest of the file on input with few delimiters. The newline search and
+field selection logic are unchanged.
+
+**zcat.** In the overlapping DEFLATE match loop, 0.4.0 emits a cached
+byte read and refreshes input and output buffer metadata after every
+push. Previously it emitted a get and a push. The revised decoder copies
+up to the available prefix from the match start, doubling the available
+length after each full copy. Each source range ends at or before the
+current output end, even for distance one. Non-overlapping matches still
+take one copy. The distance and output limit checks still precede the
+copy and gzip CRC and size checks are unchanged.
+
+### Compiler controls
+
+With `TEKTITE_NO_SHARD=1`, 0.4.0 took 16.91, 6.98 and 5.02 ms for
+sha512sum, cut and zcat respectively. Splitting the C compilation into
+separate files was insufficient to explain the regression. In a local
+diagnostic build, replacing the generated bodies of `tk_fn_tek_cut`,
+`tk_fn_deflate_decompress_into` and `tk_fn_sha512_compress_block` in
+that single file with their 0.3.2 equivalents moved paired cut from
+7.07 to 5.90 ms and zcat from 4.96 to 4.32 ms. SHA-512 stayed at
+16.90 to 16.91 ms.
+
+**SHA-512.** The generated compression bodies differ only in 32 load
+bounds checks. Substituting the 0.4.0 body into the 0.3.2 C file with
+both linked against the 0.4.0 runtime gave 15.20 → 15.28 ms. The
+strongest effect came from code placement. Relinking the same 0.4.0
+shard objects with the 0x2232-byte compression function at offsets
+0, 16, 32 and 48 modulo 64 gave paired candidate medians of 16.58,
+16.36, 15.29 and 16.22 ms. Reversing the comparison gave 15.30 ms
+at offset 32 versus 16.68 at 0. The original 0.4.0 build had offset 0.
+Layout alone accounts for a gap comparable to the one reproduced here.
+The best placement may vary with CPU, compiler and hardening, so the
+SHA-512 source and build flags are unchanged.
+
+To repeat the layout control, log the final musl CC link arguments
+during the 0.4.0 build via a wrapper around
+`TEKTITE_CC_X86_64_UNKNOWN_LINUX_MUSL`. Replay them against the same
+cached objects, changing the output path, omitting `-Wl,--strip-all`
+for symbol inspection and adding `-Wl,-T,place.ld`. Use this GNU ld
+fragment with the first offset set to 0, 16, 32 or 48. The fixed section
+size keeps the subsequent text at the same address. Check each address
+with `x86_64-unknown-linux-musl-nm -S` and time with the paired harness.
+
+```ld
+SECTIONS {
+  .test : ALIGN(64) {
+    . += 0;
+    *(.text.tk_fn_sha512_compress_block)
+    . = 0x2300;
+  }
+} INSERT BEFORE .text;
+```
+
+### Reproduction
+
+Use the historical pin to locate 0.3.2, then invoke both compilers in
+the current development shell. Run with the host tools listed above on PATH.
+
+```bash
+mkdir -p tmp
+work=$(mktemp -d "$PWD/tmp/regression.XXXXXX")
+mkdir "$work/base" "$work/old-pin"
+git archive 639f892 | tar -x -C "$work/base"
+git archive b318ad3 | tar -x -C "$work/old-pin"
+old=$(nix-shell "$work/old-pin/default.nix" -A shell --pure --run 'command -v tektite')
+"$old" --version
+tektite --version
+(cd "$work/base" && "$old" build --release --static -o "$work/old")
+(cd "$work/base" && tektite build --release --static -o "$work/new")
+tektite build --release --static -o "$work/fixed"
+for bin in old new fixed; do
+  python3 -B benches/compare_applets.py --tekbox "$work/$bin" --size-mb 8 --warmup 2 --runs 7
+done
+python3 -B benches/paired_applets.py "$work"/{old,new}
+python3 -B benches/paired_applets.py "$work"/{new,fixed}
+before=$(nix-build "$work/base/default.nix" -A pkg --no-out-link)
+after=$(nix-build -A pkg --no-out-link)
+python3 -B benches/paired_applets.py "$before/bin/tekbox" "$after/bin/tekbox"
+```
