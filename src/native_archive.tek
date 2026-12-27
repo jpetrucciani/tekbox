@@ -429,14 +429,15 @@ fn deflate_decompress_into(inp: i64, start_off: i64, end_off: i64, out: i64, max
                         err = 2
                         break
                     }
-                    if dist >= mlen {
-                        let _ = buf_push_buf(out, out, cur - dist, mlen)
-                    } else {
-                        var k = 0
-                        while k < mlen {
-                            let _ = buf_push(out, buf_get(out, cur - dist + k))
-                            k = k + 1
+                    // Each copy extends the repeated prefix available for the next one.
+                    var copied = 0
+                    while copied < mlen {
+                        var chunk = mlen - copied
+                        if chunk > dist + copied {
+                            chunk = dist + copied
                         }
+                        let _ = buf_push_buf(out, out, cur - dist, chunk)
+                        copied = copied + chunk
                     }
                 }
             }
