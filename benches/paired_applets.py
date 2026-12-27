@@ -1,4 +1,9 @@
-"""Compare two tekbox builds on the SHA-512, wc, cut and zcat regression workloads."""
+"""Compare two tekbox builds on the regression workloads from docs/BENCHMARKS.md.
+
+Rows with a host reference require its exact stdout. The `true` row is the
+per-process startup floor. The compressor rows have no byte-exact host
+reference, so both builds must reproduce the baseline build's stdout.
+"""
 
 import argparse
 import gzip
@@ -21,21 +26,28 @@ def main() -> None:
         compressed = Path(tmp) / "corpus_1mb.csv.gz"
         compressed.write_bytes(gzip.compress(corpora["small_text"].read_bytes()))
         print("Median ms (baseline, candidate, ratio)")
-        for command, source in (
-            (["sha512sum"], csv),
-            (["wc", "-lwc"], csv),
-            (["wc", "-w"], csv),
-            (["wc", "-l"], csv),
-            (["cut", "-d,", "-f2"], csv),
-            (["zcat"], str(compressed)),
+        small = str(corpora["small_text"])
+        for command, source, host in (
+            (["true"], None, True),
+            (["sha512sum"], csv, True),
+            (["wc", "-lwc"], csv, True),
+            (["wc", "-w"], csv, True),
+            (["wc", "-l"], csv, True),
+            (["cut", "-d,", "-f2"], csv, True),
+            (["base64"], csv, True),
+            (["zcat"], str(compressed), True),
+            (["gzip", "-c"], small, False),
+            (["zstd", "-c"], small, False),
         ):
-            rc, expected, _ = run_cmd([*command, source])
+            operands = [source] if source else []
+            reference = command if host else [binaries[0], *command]
+            rc, expected, _ = run_cmd([*reference, *operands])
             if rc:
-                raise SystemExit(f"Host command failed: {command}")
+                raise SystemExit(f"Reference command failed: {reference}")
             samples = [[], []]
             for pair in range(16):
                 for index in ((0, 1) if pair % 2 == 0 else (1, 0)):
-                    cmd = [binaries[index], *command, source]
+                    cmd = [binaries[index], *command, *operands]
                     rc, output, elapsed = run_cmd(cmd)
                     if rc or output != expected:
                         raise SystemExit(f"Parity failure (exit {rc}): {cmd}")
