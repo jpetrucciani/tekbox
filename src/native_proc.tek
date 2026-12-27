@@ -866,7 +866,7 @@ pub fn tek_ps(args: StrVec) -> i64 {
         for c in cols {
             let _ = hdr.push(ps_col_header(c.to_lower()))
         }
-        let _ = stdout_write(f"{hdr.join(\" \")}\n")
+        let _ = stdout_write(f"{hdr.join(" ")}\n")
         oi = 0
         while oi < count {
             let idx = arr_get(ord, oi)
@@ -874,7 +874,7 @@ pub fn tek_ps(args: StrVec) -> i64 {
             for c in cols {
                 let _ = row.push(ps_col_value(c.to_lower(), pid_strs.get(idx), ppid_strs.get(idx), arr_get(uids_v, idx), users_v.get(idx), states_v.get(idx), arr_get(rss_v, idx), comms_v.get(idx), cmds_v.get(idx)))
             }
-            let _ = stdout_write(f"{row.join(\" \")}\n")
+            let _ = stdout_write(f"{row.join(" ")}\n")
             oi = oi + 1
         }
     } else if aux_mode == 1 {
@@ -1318,7 +1318,7 @@ pub fn tek_top_batch(args: StrVec) -> i64 {
             let st = rest.get(0)
             let rss_kb = proc_read_rss_kb(name, rest.get(21).to_i64(0))
             let user = sys_username(fs_stat_uid(f"/proc/{name}")).pad_right(10)
-            let _ = rows.push(f"{name.pad_left(7)} {user} {st.pad_right(4)} {f\"{rss_kb}\".pad_left(9)} {comm}")
+            let _ = rows.push(f"{name.pad_left(7)} {user} {st.pad_right(4)} {f"{rss_kb}".pad_left(9)} {comm}")
         }
         let _ = stdout_write(f"tekbox top - up {up}s, load average: {la}\n")
         let _ = stdout_write(f"Tasks: {n_procs} total | MiB Mem: {mem_tot} total, {mem_avail} avail\n")

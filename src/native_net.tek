@@ -349,7 +349,7 @@ pub fn tek_dig(args: StrVec) -> i64 {
         if short_mode == 1 {
             let _ = stdout_write(f"{rdata}\n")
         } else {
-            let _ = stdout_write(f"{aname.pad_right(24)} {f\"{ttl}\".pad_left(6)} IN {dns_type_name(atype).pad_right(6)} {rdata}\n")
+            let _ = stdout_write(f"{aname.pad_right(24)} {f"{ttl}".pad_left(6)} IN {dns_type_name(atype).pad_right(6)} {rdata}\n")
         }
         ai = ai + 1
     }
