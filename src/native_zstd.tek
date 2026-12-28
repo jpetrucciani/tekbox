@@ -1358,6 +1358,24 @@ fn zstd_fw_put(st_arr: i64, out_b: i64, val: i64, nbits: i64) -> i64 {
     return 0
 }
 
+// The first four bytes already match. Keep the input read-only here so
+// the compiler can look up its buffer once for the entire scan.
+fn zstd_match_len(inp: i64, cand: i64, pos: i64, max_m: i64) -> i64 {
+    var ml = 4
+    while ml + 8 <= max_m {
+        let diff = buf_read_u64_le(inp, cand + ml) ^ buf_read_u64_le(inp, pos + ml)
+        if diff != 0 {
+            ml = ml + ushr(ctz64(diff), 3)
+            break
+        }
+        ml = ml + 8
+    }
+    while ml < max_m && buf_get(inp, cand + ml) == buf_get(inp, pos + ml) {
+        ml = ml + 1
+    }
+    return ml
+}
+
 pub fn zstd_compress_buf(inp: i64) -> i64 {
     let n = buf_len(inp)
     let out = buf_new(n + 1024)
@@ -1445,34 +1463,11 @@ pub fn zstd_compress_buf(inp: i64) -> i64 {
                 max_m = 131074
             }
             if cand0 < pos && pos - cand0 <= 131072 && buf_read_u32_le(inp, cand0) == w4 {
-                var ml = 4
-                while ml + 8 <= max_m {
-                    let diff = buf_read_u64_le(inp, cand0 + ml) ^ buf_read_u64_le(inp, pos + ml)
-                    if diff != 0 {
-                        ml = ml + ushr(ctz64(diff), 3)
-                        break
-                    }
-                    ml = ml + 8
-                }
-                while ml < max_m && buf_get(inp, cand0 + ml) == buf_get(inp, pos + ml) {
-                    ml = ml + 1
-                }
-                best_len = ml
+                best_len = zstd_match_len(inp, cand0, pos, max_m)
                 best_off = pos - cand0
             }
             if best_len < 64 && cand1 < pos && pos - cand1 <= 131072 && buf_read_u32_le(inp, cand1) == w4 {
-                var ml = 4
-                while ml + 8 <= max_m {
-                    let diff = buf_read_u64_le(inp, cand1 + ml) ^ buf_read_u64_le(inp, pos + ml)
-                    if diff != 0 {
-                        ml = ml + ushr(ctz64(diff), 3)
-                        break
-                    }
-                    ml = ml + 8
-                }
-                while ml < max_m && buf_get(inp, cand1 + ml) == buf_get(inp, pos + ml) {
-                    ml = ml + 1
-                }
+                let ml = zstd_match_len(inp, cand1, pos, max_m)
                 if ml > best_len {
                     best_len = ml
                     best_off = pos - cand1
