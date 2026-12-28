@@ -438,14 +438,14 @@ pairs after two warmup pairs, alternating order. Compare within rows as
 host speed varied. The runner checks exit status and exact stdout on every
 invocation. For compression the reference is the first binary's frame.
 
-| Baseline → candidate                      |        true |     zstd -c |
-| ----------------------------------------- | ----------: | ----------: |
-| Package 0.4.2 → 0.4.4                     | 0.70 → 0.52 | 1.29 → 1.89 |
-| Package 0.4.2 → 0.4.3                     | 0.70 → 0.51 | 1.16 → 1.71 |
-| Package 0.4.4 → revised 0.4.4             | 0.46 → 0.46 | 1.71 → 0.93 |
-| Package 0.4.2 → revised 0.4.4             | 0.62 → 0.47 | 1.17 → 0.92 |
-| Direct static release 0.4.2 → 0.4.4       | 0.64 → 0.49 | 1.02 → 1.38 |
-| Direct 0.4.4 → force inline buffer reads  | 0.50 → 0.50 | 1.38 → 0.99 |
+| Baseline → candidate                       |        true |     zstd -c |
+| ------------------------------------------ | ----------: | ----------: |
+| Package 0.4.2 → 0.4.4                      | 0.70 → 0.52 | 1.29 → 1.89 |
+| Package 0.4.2 → 0.4.3                      | 0.70 → 0.51 | 1.16 → 1.71 |
+| Package 0.4.4 → revised 0.4.4              | 0.46 → 0.46 | 1.71 → 0.93 |
+| Package 0.4.2 → revised 0.4.4              | 0.62 → 0.47 | 1.17 → 0.92 |
+| Direct static release 0.4.2 → 0.4.4        | 0.64 → 0.49 | 1.02 → 1.38 |
+| Direct 0.4.4 → force inline buffer reads   | 0.50 → 0.50 | 1.38 → 0.99 |
 | Direct 0.4.2 → prevent inline buffer reads | 0.65 → 0.65 | 1.03 → 1.48 |
 
 On CPU 11 the package comparisons gave 1.22 → 1.79 ms for 0.4.2 → 0.4.4,
