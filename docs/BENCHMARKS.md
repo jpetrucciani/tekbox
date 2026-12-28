@@ -424,3 +424,92 @@ SECTIONS {
   }
 } INSERT BEFORE .text;
 ```
+
+## Tektite 0.4.3 and 0.4.4 zstd compression (T-0680)
+
+The 1 MiB `zstd -c FILE` slowdown persisted on 0.4.4. The three original
+revisions differ only in the Nix pin. Extracting the two identical match
+scans into `zstd_match_len` in `src/native_zstd.tek` cut the 0.4.4 package
+median by 46% on CPU 7 and 45% on CPU 11.
+
+Each row is a separate run of [paired_applets.py](../benches/paired_applets.py)
+on an x86_64 Linux Ryzen 9 5950X, CPU 7. Times are median wall ms for 14
+pairs after two warmup pairs, alternating order. Compare within rows as
+host speed varied. The runner checks exit status and exact stdout on every
+invocation. For compression the reference is the first binary's frame.
+
+| Baseline → candidate                      |        true |     zstd -c |
+| ----------------------------------------- | ----------: | ----------: |
+| Package 0.4.2 → 0.4.4                     | 0.70 → 0.52 | 1.29 → 1.89 |
+| Package 0.4.2 → 0.4.3                     | 0.70 → 0.51 | 1.16 → 1.71 |
+| Package 0.4.4 → revised 0.4.4             | 0.46 → 0.46 | 1.71 → 0.93 |
+| Package 0.4.2 → revised 0.4.4             | 0.62 → 0.47 | 1.17 → 0.92 |
+| Direct static release 0.4.2 → 0.4.4       | 0.64 → 0.49 | 1.02 → 1.38 |
+| Direct 0.4.4 → force inline buffer reads  | 0.50 → 0.50 | 1.38 → 0.99 |
+| Direct 0.4.2 → prevent inline buffer reads | 0.65 → 0.65 | 1.03 → 1.48 |
+
+On CPU 11 the package comparisons gave 1.22 → 1.79 ms for 0.4.2 → 0.4.4,
+1.21 → 1.76 for 0.4.2 → 0.4.3 and 1.76 → 0.96 for 0.4.4 → revised.
+The package amplified a regression also present in direct builds.
+Startup improved. Passing the same file eight times to one 0.4.4 process
+still gave 9.28 → 3.24 ms after the change (CPU 7, 31 timed pairs).
+
+### Where the time went
+
+The runner's 1,047,013-byte CSV repeats a block of 100 lines. Long LZ77
+matches spend much of the scan comparing two words per eight input bytes.
+In the original 0.4.3 and 0.4.4 packages, both candidate loops call
+`tk_buf_read_u64_le` twice per step. Each read calls `tk_buf_lookup` to
+validate the same handle again. The packaged reader also has stack
+protection and extra copy checks. In 0.4.2 GCC inlined the reads.
+Changing only inlining in the compression translation unit moved timings
+in both directions with the same CLI, file I/O and runtime (last two rows).
+
+The shared read-only helper lets Tektite cache the input pointer and
+length once per match. The generated loop still checks bounds. The
+four-byte prefix, mismatch bit count, byte tail and candidate selection
+are unchanged. The inline `zstd_roundtrip_32kb` benchmark builds a smaller
+buffer in memory and includes decoding. Its reported improvement did
+not recur here (0.70, 0.73 and 0.74 ms on the three original pins,
+five iterations each). It measures a different mix of work.
+
+### Reproduction
+
+Run from the revised checkout in the Linux development shell with
+`taskset`. Use an available CPU and repeat with a second CPU.
+
+```bash
+mkdir -p tmp
+work=$(mktemp -d "$PWD/tmp/zstd.XXXXXX")
+for rev in af43b3e 019b519 90a67e6 HEAD; do
+  mkdir "$work/$rev"
+  git archive "$rev" | tar -x -C "$work/$rev"
+  nix-build "$work/$rev/default.nix" -A pkg -o "$work/$rev/pkg"
+done
+paired() { taskset -c 7 python3 -B benches/paired_applets.py "$@"; }
+paired "$work"/{af43b3e,90a67e6}/pkg/bin/tekbox
+paired "$work"/{af43b3e,019b519}/pkg/bin/tekbox
+paired "$work"/{90a67e6,HEAD}/pkg/bin/tekbox
+paired "$work"/{af43b3e,HEAD}/pkg/bin/tekbox
+for rev in af43b3e 019b519 90a67e6; do
+  tk=$(nix-shell "$work/$rev/default.nix" -A shell --pure --run 'command -v tektite')
+  (cd "$work/90a67e6" && "$tk" build --release --static -o "$work/$rev/direct")
+  (cd "$work/90a67e6" && taskset -c 7 "$tk" bench src/native_zstd.tek --json)
+done
+paired "$work"/{af43b3e,90a67e6}/direct
+python3 tests/smoke_binary.py "$work/HEAD/pkg/bin/tekbox"
+```
+
+For the inlining controls, wrap `TEKTITE_CC_X86_64_UNKNOWN_LINUX_MUSL`
+during the direct builds to save the generated C files, `tk_common.h`
+and link arguments. Find the shard defining `tk_fn_zstd_compress_buf`
+and its object with `x86_64-unknown-linux-musl-nm`. Recompile that shard
+with the same musl compiler and `-O3 -funroll-loops -ffunction-sections
+-fdata-sections`, once unchanged and once with only the definitions of
+`tk_buf_read_u64_le` and `tk_buf_lookup` in its private header copy
+marked `TK_TINY_INLINE` (0.4.4) or `static __attribute__((noinline))`
+(0.4.2). Substitute each object in the original link and pair the results.
+Inspect the object with `x86_64-unknown-linux-musl-objdump -dr`, including
+the `.cold` part of the compressor. In stripped packages look for the
+two calls to the same reader just before the XOR and bit scan in each
+match loop.
