@@ -67,7 +67,50 @@ let
     scripts = pkgs.lib.attrsets.attrValues scripts;
   };
 
-  scripts = with pkgs; { };
+  scripts = with pkgs; {
+    fmtCheck = pog {
+      name = "tekbox-fmt-check";
+      strict = true;
+      script = ''
+        for f in src/*.tek tests/*.tek; do
+          tektite fmt --check "$f"
+        done
+      '';
+    };
+    lint = pog {
+      name = "tekbox-lint";
+      strict = true;
+      script = ''
+        tektite lint --json . | python3 -c '
+        import json, sys
+        diagnostics = json.load(sys.stdin)
+        bad = [d for d in diagnostics if d.get("severity") != "note"]
+        for diagnostic in bad:
+            print(diagnostic, file=sys.stderr)
+        sys.exit(bool(bad))
+        '
+      '';
+    };
+    smoke = pog {
+      name = "tekbox-smoke";
+      strict = true;
+      script = ''
+        out=$(nix-build --no-out-link -A pkg)
+        bin="$out/bin/tekbox"
+        "$bin" --version
+        test "$("$bin" --list | wc -l)" -eq 130
+        "$bin" --completions bash >/dev/null
+        ${lib.optionalString stdenv.hostPlatform.isLinux ''
+          dynamic=$(${binutils}/bin/readelf -d "$bin")
+          if grep -q '(NEEDED)' <<< "$dynamic"; then
+            echo "expected a statically linked binary" >&2
+            exit 1
+          fi
+        ''}
+        python3 tests/smoke_binary.py "$bin"
+      '';
+    };
+  };
   paths = pkgs.lib.flatten [ (builtins.attrValues tools) ];
   env = pkgs.buildEnv {
     inherit name paths;

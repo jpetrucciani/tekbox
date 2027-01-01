@@ -1,0 +1,12 @@
+[env]
+kind = "nix-shell"
+inputs = ["default.nix"]
+
+[checks]
+fmt = { cmd = "tekbox-fmt-check", retry = false }
+jfmt = { cmd = "jfmt --ci", retry = false }
+check = { cmd = "tektite check .", retry = false }
+lint = { cmd = "tekbox-lint", retry = false }
+test = { cmd = "tektite test .", retry = false }
+tla = { cmd = "./scripts/verify-tla.sh", retry = false }
+smoke = { cmd = "tekbox-smoke", retry = false }
