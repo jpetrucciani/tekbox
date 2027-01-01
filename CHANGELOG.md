@@ -4,6 +4,17 @@ All notable changes to `tekbox` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.2.3] - 2027-01-01
+
+### Changed
+
+- **Reduced work in `cut` and `zcat`** (`src/native_text.tek`, `src/native_archive.tek`). `cut` now searches for field delimiters only within the current line, and `zcat` expands DEFLATE matches in chunks (#10).
+- **Optimized `zstd` compression** (`src/native_zstd.tek`). Match scans now reuse the input buffer lookup (#16).
+- **Expanded paired benchmarks** (`benches/paired_applets.py`, `docs/BENCHMARKS.md`). Added cases for startup time, `cut`, `base64`, `gzip`, `zcat`, and `zstd` and documented how compiler changes affected performance (#10, #12, #16).
+- **Updated the pinned Tektite toolchain to 0.4.10** (`default.nix`) for Nix builds and the development shell.
+
 ## [0.2.2] - 2026-12-26
 
 ### Changed
