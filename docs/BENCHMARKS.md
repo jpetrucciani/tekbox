@@ -46,6 +46,25 @@ Measured via `tektite bench <module> --json` (5 iterations):
 
 ## Reproducing
 
+For Linux regression measurements, build the baseline and candidate the same
+way. Prefer `nix-build --no-out-link -A pkg` in each checkout and pass each
+result's `bin/tekbox` to the same benchmark command. For direct builds, run
+the following build command in a fresh `nix-shell default.nix -A shell --pure`
+in each checkout. Run the Python comparison on the same host with the same
+reference tools.
+
+Both shell entry points now enable musl hardening. Older revisions could
+disable it in plain `nix-shell`, making a hardened candidate appear 15–30%
+slower on `wc -l`, `base64` and `zstd -c`. When changing pins, compare the
+wrapper flags in both build shells before attributing a difference to Tektite.
+On x86_64 Linux, run
+
+```bash
+NIX_DEBUG=1 "$TEKTITE_CC_X86_64_UNKNOWN_LINUX_MUSL" -O2 -c -x c /dev/null -o /dev/null
+```
+
+### Direct build and benchmarks
+
 ```bash
 tektite build --release --static --bin tekbox . -o target/release/tekbox
 
@@ -96,8 +115,8 @@ the same order. This bounds code growth and uses the existing constant
 table instead of embedding a second copy. All 80 rounds still run.
 
 **Word counting.** The original comparison ran the second build in a
-pure Nix shell. In this worker the inherited shell and the pure shell
-pass different hardening flags to the musl compiler wrapper. With identical
+pure Nix shell. At the time, the inherited shell and the pure shell
+passed different hardening flags to the musl compiler wrapper. With identical
 flags the large `wc` difference disappeared. The generated four-byte scan
 in both versions calls `tk_buf_read_u32_le`, which validates a buffer handle
 and uses `memcpy` for each four bytes. The fortified musl headers add

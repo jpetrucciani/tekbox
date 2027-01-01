@@ -71,7 +71,8 @@ let
   paths = pkgs.lib.flatten [ (builtins.attrValues tools) ];
   env = pkgs.buildEnv {
     inherit name paths;
-    buildInputs = paths;
+    # Match mkShell.packages so the musl wrapper enables host hardening.
+    nativeBuildInputs = paths;
   };
   bash = pkgs.bashInteractive;
   python = pkgs.python3;
